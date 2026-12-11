@@ -88,7 +88,7 @@ struct AntigravityIslandCoreTests {
         #expect(r5.session.status == .running)
         #expect(r5.session.pendingAction == nil)
 
-        // 6. PreToolUse: run_command with BypassSandbox -> needsApproval
+        // 6. PreToolUse: run_command with BypassSandbox stays .running initially (no instant false approval popup)
         let cmdPayload: [String: Any] = [
             "conversationId": "conv-123",
             "hookEventName": "PreToolUse",
@@ -98,14 +98,17 @@ struct AntigravityIslandCoreTests {
                 "args": [
                     "CommandLine": "curl https://example.com",
                     "BypassSandbox": true,
+                    "WaitMsBeforeAsync": 10000,
                     "toolSummary": "Fetch remote schema"
                 ]
             ]
         ]
         let r6 = try #require(HookPayloadParser.apply(payload: cmdPayload, to: r5.session, now: t0.addingTimeInterval(15)))
-        #expect(r6.session.status == .needsApproval)
-        #expect(r6.session.pendingAction?.kind == .toolApproval)
-        #expect(r6.emittedAlertKind == .pendingAction)
+        #expect(r6.session.status == .running)
+        #expect(r6.session.activeToolLikelyNeedsApproval == true)
+        #expect(r6.session.activeToolExpectedRunSeconds == 10.0)
+        #expect(r6.session.pendingAction == nil)
+        #expect(r6.emittedAlertKind == nil)
 
         // 7. Stop with NO_TOOL_CALL -> completed
         let stopPayload: [String: Any] = [
@@ -365,5 +368,77 @@ struct AntigravityIslandCoreTests {
         )
         #expect(bypassStale.status == .needsApproval)
         #expect(bypassStale.pendingAction?.kind == .toolApproval)
+
+        // BypassSandbox command WITH WaitMsBeforeAsync=10000 must NOT falsely trigger at 11s while still in sync wait!
+        let bypassWithWaitLine = #"{"step_index":12,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-11T09:14:00Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"git push\"","BypassSandbox":"true","WaitMsBeforeAsync":"10000","toolSummary":"\"Push README update\""}}]}"#
+        let bypassStillRunning = try #require(
+            TranscriptParser.parse(
+                data: Data(bypassWithWaitLine.utf8),
+                conversationId: "conv-bypass-wait",
+                transcriptPath: "/tmp/t.jsonl",
+                fileModifiedAt: fileWrittenAt,
+                options: .init(recentActivityWindow: 45, approvalWaitSeconds: 8, notifyStalledTools: false),
+                now: fileWrittenAt.addingTimeInterval(11)
+            )
+        )
+        #expect(bypassStillRunning.status == .running)
+        #expect(bypassStillRunning.pendingAction == nil)
+        #expect(bypassStillRunning.activeToolExpectedRunSeconds == 10.0)
+
+        // Past WaitMsBeforeAsync + 4s buffer (15s) -> genuinely waiting for approval
+        let bypassActuallyBlocked = try #require(
+            TranscriptParser.parse(
+                data: Data(bypassWithWaitLine.utf8),
+                conversationId: "conv-bypass-wait",
+                transcriptPath: "/tmp/t.jsonl",
+                fileModifiedAt: fileWrittenAt,
+                options: .init(recentActivityWindow: 45, approvalWaitSeconds: 8, notifyStalledTools: false),
+                now: fileWrittenAt.addingTimeInterval(15)
+            )
+        )
+        #expect(bypassActuallyBlocked.status == .needsApproval)
+        #expect(bypassActuallyBlocked.pendingAction?.kind == .toolApproval)
+    }
+
+    @Test("SessionState.displayStepNumber reflects 1-based active step rather than completed count")
+    func displayStepNumberAccuracy() throws {
+        let now = Date()
+        // Running step 4 of 5 (steps 1-3 done, step 4 in_progress, step 5 pending)
+        let payload: [String: Any] = [
+            "conversationId": "conv-steps",
+            "hookEventName": "PostToolUse",
+            "toolCall": [
+                "id": "call-steps-4",
+                "name": "update_steps",
+                "args": [
+                    "steps": [
+                        ["title": "Step 1", "status": "done"],
+                        ["title": "Step 2", "status": "done"],
+                        ["title": "Step 3", "status": "done"],
+                        ["title": "Step 4", "status": "in_progress"],
+                        ["title": "Step 5", "status": "pending"]
+                    ]
+                ]
+            ]
+        ]
+        let result = try #require(HookPayloadParser.apply(payload: payload, to: nil, now: now))
+        #expect(result.session.completedStepsCount == 3)
+        #expect(result.session.displayStepNumber == 4)
+        #expect(result.alertHeadline == "步骤进度 (4/5)")
+
+        // Running step 1 of 3 (0 done, step 1 in_progress)
+        var s1 = SessionState(id: "s1")
+        s1.steps = [
+            StepItem(index: 0, title: "First", status: .inProgress),
+            StepItem(index: 1, title: "Second", status: .pending),
+            StepItem(index: 2, title: "Third", status: .pending)
+        ]
+        #expect(s1.completedStepsCount == 0)
+        #expect(s1.displayStepNumber == 1)
+
+        // All 5 done -> displays 5
+        var sDone = result.session
+        sDone.steps = sDone.steps.map { StepItem(index: $0.index, title: $0.title, status: .done) }
+        #expect(sDone.displayStepNumber == 5)
     }
 }

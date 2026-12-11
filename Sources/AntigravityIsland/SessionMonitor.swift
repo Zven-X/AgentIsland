@@ -262,7 +262,10 @@ final class SessionMonitor {
                    cached.size == size {
                     // Re-evaluate time-based status if it was running/in-flight
                     var reused = cached.session
-                    if reused.status == .running && now.timeIntervalSince(reused.updatedAt) > options.recentActivityWindow {
+                    let elapsed = now.timeIntervalSince(reused.updatedAt)
+                    let needsApprovalRecheck = (reused.activeToolLikelyNeedsApproval || options.notifyStalledTools)
+                        && elapsed >= reused.effectiveApprovalWaitSeconds(baseThreshold: options.approvalWaitSeconds)
+                    if reused.status == .running && (elapsed > options.recentActivityWindow || needsApprovalRecheck) {
                         if let reparsed = TranscriptParser.parse(
                             transcriptURL: transcriptURL,
                             conversationId: convId,
@@ -299,12 +302,15 @@ final class SessionMonitor {
         for idx in sessions.indices {
             var s = sessions[idx]
             let eligible = s.activeToolLikelyNeedsApproval || settingsStore.settings.notifyStalledTools
-            let requiredWait = s.activeToolLikelyNeedsApproval ? threshold : max(threshold, 15)
+            let requiredWait = s.activeToolLikelyNeedsApproval
+                ? s.effectiveApprovalWaitSeconds(baseThreshold: threshold)
+                : max(threshold, 15)
             if eligible,
                s.status == .running,
                let toolStarted = s.activeToolStartedAt,
                let toolName = s.activeToolName,
                now.timeIntervalSince(toolStarted) >= requiredWait,
+               now.timeIntervalSince(toolStarted) < 600,
                !Self.nonApprovalTools.contains(toolName.lowercased()) {
                 s.status = .needsApproval
                 let detail = s.activeToolSummary ?? "正在等待 \(toolName) 执行确认"
@@ -319,9 +325,6 @@ final class SessionMonitor {
                 let fp = "pending:wait:\(s.id):\(s.activeToolId ?? toolName):\(Int(toolStarted.timeIntervalSince1970))"
                 s.lastAlertFingerprint = fp
                 sessions[idx] = s
-                if hookSessionsById[s.id] != nil {
-                    hookSessionsById[s.id] = s
-                }
                 mutated = true
 
                 if settingsStore.settings.notifyPending, !seenAlertFingerprints.contains(fp) {
@@ -417,6 +420,13 @@ final class SessionMonitor {
         sortSessionsInPlace()
         self.lastRefreshAt = Date()
 
+        // Auto-dismiss pending-action toast if the underlying session is no longer waiting/needsApproval
+        if let toast = activeToast, toast.kind == .pendingAction,
+           let updated = self.sessions.first(where: { $0.id == toast.sessionId }),
+           !updated.status.isUrgent {
+            dismissToast()
+        }
+
         var nextPrev: [String: SessionState] = [:]
         for s in self.sessions {
             nextPrev[s.id] = s
@@ -441,36 +451,44 @@ final class SessionMonitor {
             result.workspacePath = transcript.workspacePath
             result.workspaceName = transcript.workspaceName
         }
-        if result.steps.isEmpty && !transcript.steps.isEmpty {
+        if !transcript.steps.isEmpty && (result.steps.isEmpty || transcript.updatedAt > hook.updatedAt) {
             result.steps = transcript.steps
         }
-        if result.focus == nil && transcript.focus != nil {
+        if transcript.focus != nil && (result.focus == nil || transcript.updatedAt > hook.updatedAt) {
             result.focus = transcript.focus
         }
         if result.transcriptPath == nil {
             result.transcriptPath = transcript.transcriptPath
         }
-        // Promote in-flight pending/approval states detected from transcript.jsonl (since PreToolUse is not hooked)
+        // Promote in-flight pending/approval states detected from transcript.jsonl (since PreToolUse is not hooked).
+        // Never let a stale transcript resurrect an already-finished tool after PostToolUse / PostInvocation!
+        let hookJustFinishedTool = (hook.lastHookEvent == "PostToolUse" || hook.lastHookEvent == "PostInvocation")
+        let transcriptIsFreshForInFlight = hookJustFinishedTool
+            ? (transcript.updatedAt > hook.updatedAt.addingTimeInterval(1.0))
+            : (transcript.updatedAt >= hook.updatedAt.addingTimeInterval(-1.0))
+
         if (transcript.status == .waitingForInput || transcript.status == .needsApproval),
            hook.status == .running,
-           transcript.updatedAt >= hook.updatedAt.addingTimeInterval(-2) {
+           transcriptIsFreshForInFlight {
             result.status = transcript.status
             result.pendingAction = transcript.pendingAction
             result.activeToolName = transcript.activeToolName
             result.activeToolSummary = transcript.activeToolSummary
             result.activeToolStartedAt = transcript.activeToolStartedAt
             result.activeToolLikelyNeedsApproval = transcript.activeToolLikelyNeedsApproval
+            result.activeToolExpectedRunSeconds = transcript.activeToolExpectedRunSeconds
             result.unreadAlert = true
             result.updatedAt = max(hook.updatedAt, transcript.updatedAt)
         } else if transcript.status == .running,
                   hook.status == .running,
                   result.activeToolName == nil,
                   transcript.activeToolName != nil,
-                  transcript.updatedAt >= hook.updatedAt.addingTimeInterval(-2) {
+                  transcriptIsFreshForInFlight {
             result.activeToolName = transcript.activeToolName
             result.activeToolSummary = transcript.activeToolSummary
             result.activeToolStartedAt = transcript.activeToolStartedAt
             result.activeToolLikelyNeedsApproval = transcript.activeToolLikelyNeedsApproval
+            result.activeToolExpectedRunSeconds = transcript.activeToolExpectedRunSeconds
         } else if transcript.updatedAt.timeIntervalSince(hook.updatedAt) > 10 {
             result.status = transcript.status
             result.pendingAction = transcript.pendingAction ?? result.pendingAction
@@ -535,7 +553,7 @@ final class SessionMonitor {
                 let detail = current.focus ?? current.currentInProgressStep?.title ?? "阶段进展已更新"
                 let headline: String
                 if !current.steps.isEmpty {
-                    headline = "进展更新 (\(current.completedStepsCount)/\(current.steps.count))"
+                    headline = "进展更新 (\(current.displayStepNumber)/\(current.steps.count))"
                 } else {
                     headline = "进展更新"
                 }
@@ -589,7 +607,8 @@ final class SessionMonitor {
             }
         } else if cfg.notifyProgress && current.status == .running {
             let focusChanged = current.focus != previous.focus && current.focus != nil
-            let stepsAdvanced = current.completedStepsCount != previous.completedStepsCount
+            let stepsAdvanced = current.displayStepNumber != previous.displayStepNumber
+                || current.completedStepsCount != previous.completedStepsCount
             if focusChanged || stepsAdvanced {
                 let alert = IslandAlert(
                     sessionId: current.id,
@@ -597,7 +616,7 @@ final class SessionMonitor {
                     workspaceName: current.workspaceName,
                     kind: .progress,
                     headline: stepsAdvanced && !current.steps.isEmpty
-                        ? "步骤推进 (\(current.completedStepsCount)/\(current.steps.count))"
+                        ? "步骤推进 (\(current.displayStepNumber)/\(current.steps.count))"
                         : "进展更新",
                     detail: current.focus ?? current.currentInProgressStep?.title ?? "状态已更新"
                 )

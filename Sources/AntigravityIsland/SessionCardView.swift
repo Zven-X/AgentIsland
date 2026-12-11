@@ -122,7 +122,7 @@ struct SessionCardView: View {
                         }
                         .frame(height: 4)
 
-                        Text("\(session.completedStepsCount)/\(session.steps.count)")
+                        Text("\(session.displayStepNumber)/\(session.steps.count)")
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .foregroundStyle(IslandTheme.subtleText)
 
@@ -138,11 +138,18 @@ struct SessionCardView: View {
                         .buttonStyle(.plain)
                     }
 
-                    let visibleSteps = showAllSteps ? session.steps : Array(session.steps.prefix(3))
+                    let visibleSteps = showAllSteps ? session.steps : collapsedVisibleSteps
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(visibleSteps) { step in
                             HStack(spacing: 5) {
                                 stepIcon(for: step.status)
+                                Text("\(step.index + 1).")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(
+                                        step.status == .inProgress
+                                            ? IslandTheme.cyan
+                                            : IslandTheme.mutedText
+                                    )
                                 Text(step.title)
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(
@@ -230,6 +237,16 @@ struct SessionCardView: View {
                     lineWidth: session.status.isUrgent ? 1.0 : 0.6
                 )
         )
+    }
+
+    private var collapsedVisibleSteps: [StepItem] {
+        let all = session.steps
+        guard all.count > 3 else { return all }
+        if let activeIdx = all.firstIndex(where: { $0.status == .inProgress }) {
+            let start = max(0, min(activeIdx - 1, all.count - 3))
+            return Array(all[start..<(start + 3)])
+        }
+        return Array(all.prefix(3))
     }
 
     private var statusBadge: some View {

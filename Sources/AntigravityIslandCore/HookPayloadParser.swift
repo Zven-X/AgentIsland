@@ -129,16 +129,18 @@ public enum HookPayloadParser {
             } else if lowerTool == "update_steps" {
                 if let newSteps = JSONHelpers.parseSteps(from: args["steps"]) {
                     let oldDone = session.completedStepsCount
+                    let oldStepNum = session.displayStepNumber
                     let oldCurrent = session.currentInProgressStep?.title
                     session.steps = newSteps
                     session.status = .running
                     let newDone = session.completedStepsCount
+                    let newStepNum = session.displayStepNumber
                     let newCurrent = session.currentInProgressStep?.title
-                    if newDone != oldDone || newCurrent != oldCurrent {
+                    if newStepNum != oldStepNum || newDone != oldDone || newCurrent != oldCurrent {
                         alertKind = .progress
-                        alertHeadline = "步骤进度 (\(newDone)/\(newSteps.count))"
+                        alertHeadline = "步骤进度 (\(newStepNum)/\(newSteps.count))"
                         alertDetail = newCurrent ?? (newDone == newSteps.count ? "全部步骤已完成" : "任务清单已更新")
-                        session.lastAlertFingerprint = "progress:steps:\(newDone):\(newCurrent ?? "")"
+                        session.lastAlertFingerprint = "progress:steps:\(newStepNum):\(newCurrent ?? "")"
                     }
                 }
             } else if lowerTool == "ask_question" {
@@ -149,6 +151,7 @@ public enum HookPayloadParser {
                 session.activeToolSummary = "等待回答：\(q)"
                 session.activeToolStartedAt = now
                 session.activeToolLikelyNeedsApproval = true
+                session.activeToolExpectedRunSeconds = nil
                 session.pendingAction = PendingAction(
                     kind: .question,
                     title: "Agent 等待你回答",
@@ -169,6 +172,7 @@ public enum HookPayloadParser {
                 session.activeToolSummary = feedbackSummary
                 session.activeToolStartedAt = now
                 session.activeToolLikelyNeedsApproval = false
+                session.activeToolExpectedRunSeconds = nil
                 session.pendingAction = PendingAction(
                     kind: .planReview,
                     title: "方案待你确认",
@@ -183,26 +187,16 @@ public enum HookPayloadParser {
                 session.lastAlertFingerprint = "pending:plan:\(toolId ?? feedbackSummary)"
             } else {
                 let (summary, likelyApproval) = JSONHelpers.summarizeToolCall(name: toolName, args: args)
-                session.status = likelyApproval ? .needsApproval : .running
+                // Never immediately flag as needsApproval on PreToolUse — auto-approved commands execute immediately.
+                // Let the wait-threshold logic decide if it is genuinely stalled waiting for user approval.
+                session.status = .running
                 session.activeToolName = toolName
                 session.activeToolId = toolId
                 session.activeToolSummary = summary
                 session.activeToolStartedAt = now
                 session.activeToolLikelyNeedsApproval = likelyApproval
-                if likelyApproval {
-                    session.pendingAction = PendingAction(
-                        kind: .toolApproval,
-                        title: "需要授权执行",
-                        detail: summary,
-                        toolName: toolName,
-                        since: now
-                    )
-                    session.unreadAlert = true
-                    alertKind = .pendingAction
-                    alertHeadline = "待审批 · \(toolName)"
-                    alertDetail = summary
-                    session.lastAlertFingerprint = "pending:approval:\(toolId ?? summary)"
-                } else if session.pendingAction?.kind != .planReview {
+                session.activeToolExpectedRunSeconds = JSONHelpers.expectedRunSeconds(name: toolName, args: args)
+                if session.pendingAction?.kind != .planReview {
                     session.pendingAction = nil
                 }
             }
@@ -221,6 +215,7 @@ public enum HookPayloadParser {
                 session.activeToolSummary = nil
                 session.activeToolStartedAt = nil
                 session.activeToolLikelyNeedsApproval = false
+                session.activeToolExpectedRunSeconds = nil
             }
 
             if lowerTool == "update_focus" {
@@ -238,16 +233,18 @@ public enum HookPayloadParser {
             } else if lowerTool == "update_steps" {
                 if let newSteps = JSONHelpers.parseSteps(from: args["steps"]) {
                     let oldDone = session.completedStepsCount
+                    let oldStepNum = session.displayStepNumber
                     let oldCurrent = session.currentInProgressStep?.title
                     session.steps = newSteps
                     session.status = .running
                     let newDone = session.completedStepsCount
+                    let newStepNum = session.displayStepNumber
                     let newCurrent = session.currentInProgressStep?.title
-                    if newDone != oldDone || newCurrent != oldCurrent {
+                    if newStepNum != oldStepNum || newDone != oldDone || newCurrent != oldCurrent {
                         alertKind = .progress
-                        alertHeadline = "步骤进度 (\(newDone)/\(newSteps.count))"
+                        alertHeadline = "步骤进度 (\(newStepNum)/\(newSteps.count))"
                         alertDetail = newCurrent ?? (newDone == newSteps.count ? "全部步骤已完成" : "任务清单已更新")
-                        session.lastAlertFingerprint = "progress:steps:\(newDone):\(newCurrent ?? "")"
+                        session.lastAlertFingerprint = "progress:steps:\(newStepNum):\(newCurrent ?? "")"
                     }
                 }
             } else if (lowerTool == "write_file" || lowerTool == "edit_file"),
@@ -290,6 +287,7 @@ public enum HookPayloadParser {
             session.activeToolSummary = nil
             session.activeToolStartedAt = nil
             session.activeToolLikelyNeedsApproval = false
+            session.activeToolExpectedRunSeconds = nil
 
         case "Stop":
             let reason = JSONHelpers.unwrapString(payload["terminationReason"]) ?? "NO_TOOL_CALL"
@@ -300,6 +298,7 @@ public enum HookPayloadParser {
             session.activeToolSummary = nil
             session.activeToolStartedAt = nil
             session.activeToolLikelyNeedsApproval = false
+            session.activeToolExpectedRunSeconds = nil
 
             if reason == "ERROR" || (errorText != nil && !errorText!.isEmpty) {
                 let detail = JSONHelpers.truncate(errorText ?? "会话因异常中断", maxLength: 110)

@@ -282,7 +282,7 @@ struct DynamicIslandRootView: View {
                 MiniEqualizerBars(color: IslandTheme.cyan)
                     .scaleEffect(tight ? 0.85 : 1.0)
                 if !tight, let primary = controller.monitor.runningSessions.first, !primary.steps.isEmpty {
-                    Text("\(primary.completedStepsCount)/\(primary.steps.count)")
+                    Text("\(primary.displayStepNumber)/\(primary.steps.count)")
                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(IslandTheme.cyan)
                 } else {

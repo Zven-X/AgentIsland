@@ -32,6 +32,27 @@ public enum JSONHelpers {
         return nil
     }
 
+    /// Decodes a value that may either be a native number OR a numeric string (e.g. `"5000"`).
+    public static func unwrapDouble(_ value: Any?) -> Double? {
+        guard let value else { return nil }
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = unwrapString(value), let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return d
+        }
+        return nil
+    }
+
+    /// Estimates normal synchronous run time before a tool backgrounds (e.g. `run_command`'s `WaitMsBeforeAsync`).
+    public static func expectedRunSeconds(name: String, args: [String: Any]) -> Double? {
+        guard name.lowercased() == "run_command" else { return nil }
+        if let waitMs = unwrapDouble(args["WaitMsBeforeAsync"]), waitMs > 0 {
+            return min(15.0, waitMs / 1000.0)
+        }
+        return nil
+    }
+
     /// Decodes a value that may either be a native Array/Dictionary OR a JSON-encoded string containing JSON.
     public static func unwrapJSONObject(_ value: Any?) -> Any? {
         guard let value else { return nil }

@@ -206,19 +206,25 @@ public enum TranscriptParser {
             // A background command/task is actively running — never misclassify as waiting for approval
             session.status = .running
             session.pendingAction = nil
-        } else if pendingToolCallsCount > 0, let lastCall = lastToolCalls.last {
-            let (summary, likelyApproval) = JSONHelpers.summarizeToolCall(name: lastCall.name, args: lastCall.args)
-            session.activeToolName = lastCall.name
+        } else if pendingToolCallsCount > 0,
+                  let activeCall = lastToolCalls.last(where: {
+                      let l = $0.name.lowercased()
+                      return l != "update_focus" && l != "update_steps"
+                  }) ?? lastToolCalls.last {
+            let (summary, likelyApproval) = JSONHelpers.summarizeToolCall(name: activeCall.name, args: activeCall.args)
+            session.activeToolName = activeCall.name
             session.activeToolSummary = summary
             session.activeToolStartedAt = fileModifiedAt
             session.activeToolLikelyNeedsApproval = likelyApproval
+            session.activeToolExpectedRunSeconds = JSONHelpers.expectedRunSeconds(name: activeCall.name, args: activeCall.args)
 
+            let requiredApprovalWait = session.effectiveApprovalWaitSeconds(baseThreshold: options.approvalWaitSeconds)
             let shouldAlertApproval = likelyApproval
-                && idleSinceWrite >= options.approvalWaitSeconds
+                && idleSinceWrite >= requiredApprovalWait
                 && age < 600
             let shouldAlertStalled = options.notifyStalledTools
                 && !likelyApproval
-                && idleSinceWrite >= max(options.approvalWaitSeconds, 15)
+                && idleSinceWrite >= max(requiredApprovalWait, 15)
                 && age < 600
 
             if shouldAlertApproval {
@@ -227,7 +233,7 @@ public enum TranscriptParser {
                     kind: .toolApproval,
                     title: "需要授权执行",
                     detail: summary,
-                    toolName: lastCall.name,
+                    toolName: activeCall.name,
                     since: fileModifiedAt
                 )
             } else if shouldAlertStalled {
@@ -236,7 +242,7 @@ public enum TranscriptParser {
                     kind: .toolApproval,
                     title: "工具执行耗时较长",
                     detail: summary,
-                    toolName: lastCall.name,
+                    toolName: activeCall.name,
                     since: fileModifiedAt
                 )
             } else if age <= options.recentActivityWindow {

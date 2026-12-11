@@ -147,6 +147,7 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
     public var activeToolSummary: String?
     public var activeToolStartedAt: Date?
     public var activeToolLikelyNeedsApproval: Bool
+    public var activeToolExpectedRunSeconds: Double?
     public var steps: [StepItem]
     public var pendingAction: PendingAction?
     public var lastReplyPreview: String?
@@ -172,6 +173,7 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         activeToolSummary: String? = nil,
         activeToolStartedAt: Date? = nil,
         activeToolLikelyNeedsApproval: Bool = false,
+        activeToolExpectedRunSeconds: Double? = nil,
         steps: [StepItem] = [],
         pendingAction: PendingAction? = nil,
         lastReplyPreview: String? = nil,
@@ -196,6 +198,7 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         self.activeToolSummary = activeToolSummary
         self.activeToolStartedAt = activeToolStartedAt
         self.activeToolLikelyNeedsApproval = activeToolLikelyNeedsApproval
+        self.activeToolExpectedRunSeconds = activeToolExpectedRunSeconds
         self.steps = steps
         self.pendingAction = pendingAction
         self.lastReplyPreview = lastReplyPreview
@@ -211,6 +214,22 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
 
     public var completedStepsCount: Int {
         steps.filter { $0.status == .done }.count
+    }
+
+    /// 1-based step number currently being executed (e.g. step 4 when steps 1-3 are done and step 4 is in_progress).
+    /// Falls back to finished steps count when no step is currently in progress.
+    public var displayStepNumber: Int {
+        if let current = currentInProgressStep {
+            return current.index + 1
+        }
+        return steps.filter { $0.status == .done || $0.status == .skipped }.count
+    }
+
+    public func effectiveApprovalWaitSeconds(baseThreshold: TimeInterval) -> TimeInterval {
+        if let expected = activeToolExpectedRunSeconds, expected > 0 {
+            return max(baseThreshold, expected + 4.0)
+        }
+        return baseThreshold
     }
 
     public var progressFraction: Double? {
@@ -350,7 +369,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         notifyProgress: true,
         playSound: true,
         soundName: "Glass",
-        approvalWaitSeconds: 8.0,
+        approvalWaitSeconds: 12.0,
         autoCollapseSeconds: 5.0,
         showSystemNotifications: true
     )
@@ -368,7 +387,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         notifyProgress: Bool = true,
         playSound: Bool = true,
         soundName: String = "Glass",
-        approvalWaitSeconds: Double = 8.0,
+        approvalWaitSeconds: Double = 12.0,
         autoCollapseSeconds: Double = 5.0,
         showSystemNotifications: Bool = true
     ) {
