@@ -353,9 +353,13 @@ final class SessionMonitor {
         "invoke_subagent", "send_message", "schedule"
     ]
 
+    /// Fallback timeout when a Stop hook was missed (e.g. user canceled/closed conversation).
+    private static let staleRunningTimeout: TimeInterval = 180
+
     // MARK: - Merging & Change Detection
 
     private func rebuildMergedSessions(suppressAlerts: Bool) {
+        let now = Date()
         let allIds = Set(hookSessionsById.keys)
             .union(transcriptSessionsById.keys)
             .union(demoSessionsById.keys)
@@ -376,17 +380,31 @@ final class SessionMonitor {
                 dismissedIds.remove(id)
             }
 
-            let merged: SessionState
+            var merged: SessionState
             if let demo = demoSessionsById[id] {
                 merged = demo
             } else if let hook = hookSessionsById[id], let transcript = transcriptSessionsById[id] {
-                merged = merge(hook: hook, transcript: transcript)
+                merged = merge(hook: hook, transcript: transcript, now: now)
             } else if let hook = hookSessionsById[id] {
                 merged = hook
             } else if let transcript = transcriptSessionsById[id] {
                 merged = transcript
             } else {
                 continue
+            }
+
+            // Expire zombie `.running` hook sessions if Stop hook was missed (e.g. user canceled or closed chat)
+            if merged.source != .demo,
+               merged.status == .running,
+               now.timeIntervalSince(merged.updatedAt) > Self.staleRunningTimeout {
+                merged.status = merged.lastReplyPreview != nil ? .completed : .idle
+                merged.activeToolName = nil
+                merged.activeToolId = nil
+                merged.activeToolSummary = nil
+                merged.activeToolStartedAt = nil
+                merged.activeToolLikelyNeedsApproval = false
+                merged.activeToolExpectedRunSeconds = nil
+                merged.pendingAction = nil
             }
 
             mergedList.append(merged)
@@ -434,7 +452,7 @@ final class SessionMonitor {
         self.previousSnapshotById = nextPrev
     }
 
-    private func merge(hook: SessionState, transcript: SessionState) -> SessionState {
+    private func merge(hook: SessionState, transcript: SessionState, now: Date = Date()) -> SessionState {
         // Hook is authoritative for realtime lifecycle state; transcript enriches title, reply preview, steps, focus.
         var result = hook
         if (result.title == "Antigravity 会话" || result.title.hasSuffix("新会话")) &&
@@ -489,6 +507,20 @@ final class SessionMonitor {
             result.activeToolStartedAt = transcript.activeToolStartedAt
             result.activeToolLikelyNeedsApproval = transcript.activeToolLikelyNeedsApproval
             result.activeToolExpectedRunSeconds = transcript.activeToolExpectedRunSeconds
+        } else if hook.status == .running,
+                  (transcript.status == .completed || transcript.status == .idle),
+                  now.timeIntervalSince(max(hook.updatedAt, transcript.updatedAt)) >= (transcript.status == .completed ? 5 : 120),
+                  transcript.updatedAt >= hook.updatedAt.addingTimeInterval(-2) {
+            // Transcript already settled (completed reply or prolonged inactivity) while Stop hook was missed
+            result.status = transcript.status
+            result.activeToolName = nil
+            result.activeToolId = nil
+            result.activeToolSummary = nil
+            result.activeToolStartedAt = nil
+            result.activeToolLikelyNeedsApproval = false
+            result.activeToolExpectedRunSeconds = nil
+            result.pendingAction = nil
+            result.updatedAt = max(hook.updatedAt, transcript.updatedAt)
         } else if transcript.updatedAt.timeIntervalSince(hook.updatedAt) > 10 {
             result.status = transcript.status
             result.pendingAction = transcript.pendingAction ?? result.pendingAction
@@ -584,7 +616,7 @@ final class SessionMonitor {
                     detail: current.pendingAction?.detail ?? current.liveSubtitle
                 )
                 dispatchAlert(alert)
-            } else if current.status == .completed && previous.status == .running && cfg.notifyCompleted {
+            } else if current.status == .completed && previous.status == .running && cfg.notifyCompleted && Date().timeIntervalSince(current.updatedAt) <= 60 {
                 let alert = IslandAlert(
                     sessionId: current.id,
                     sessionTitle: current.title,
