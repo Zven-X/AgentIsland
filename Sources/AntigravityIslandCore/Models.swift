@@ -1,0 +1,417 @@
+import Foundation
+
+public enum SessionStatus: String, Codable, Sendable, Equatable {
+    case running
+    case waitingForInput
+    case needsApproval
+    case completed
+    case error
+    case idle
+
+    public var displayTitle: String {
+        switch self {
+        case .running: return "运行中"
+        case .waitingForInput: return "待处理"
+        case .needsApproval: return "待审批"
+        case .completed: return "已完成"
+        case .error: return "执行出错"
+        case .idle: return "空闲"
+        }
+    }
+
+    public var isUrgent: Bool {
+        self == .waitingForInput || self == .needsApproval || self == .error
+    }
+
+    public var isActive: Bool {
+        self == .running || self == .waitingForInput || self == .needsApproval
+    }
+
+    /// Lower rank sorts higher in the Dynamic Island list.
+    public var sortPriority: Int {
+        switch self {
+        case .error: return 0
+        case .waitingForInput: return 1
+        case .needsApproval: return 2
+        case .running: return 3
+        case .completed: return 4
+        case .idle: return 5
+        }
+    }
+}
+
+public enum PendingActionKind: String, Codable, Sendable, Equatable {
+    case question
+    case planReview
+    case toolApproval
+    case error
+}
+
+public struct PendingAction: Codable, Sendable, Equatable {
+    public var kind: PendingActionKind
+    public var title: String
+    public var detail: String
+    public var toolName: String?
+    public var since: Date
+
+    public init(
+        kind: PendingActionKind,
+        title: String,
+        detail: String,
+        toolName: String? = nil,
+        since: Date = Date()
+    ) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.toolName = toolName
+        self.since = since
+    }
+}
+
+public enum StepStatus: String, Codable, Sendable, Equatable {
+    case pending
+    case inProgress = "in_progress"
+    case done
+    case skipped
+    case failed
+}
+
+public struct StepItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(index)-\(title)" }
+    public var index: Int
+    public var title: String
+    public var status: StepStatus
+
+    public init(index: Int, title: String, status: StepStatus) {
+        self.index = index
+        self.title = title
+        self.status = status
+    }
+}
+
+public enum EventSource: String, Codable, Sendable, Equatable {
+    case hook
+    case transcript
+    case demo
+}
+
+public enum AlertEventKind: String, Codable, Sendable, Equatable {
+    case pendingAction
+    case completed
+    case error
+    case progress
+}
+
+public struct IslandAlert: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var sessionId: String
+    public var sessionTitle: String
+    public var workspaceName: String?
+    public var kind: AlertEventKind
+    public var headline: String
+    public var detail: String
+    public var timestamp: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        sessionId: String,
+        sessionTitle: String,
+        workspaceName: String? = nil,
+        kind: AlertEventKind,
+        headline: String,
+        detail: String,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.sessionId = sessionId
+        self.sessionTitle = sessionTitle
+        self.workspaceName = workspaceName
+        self.kind = kind
+        self.headline = headline
+        self.detail = detail
+        self.timestamp = timestamp
+    }
+}
+
+public struct SessionState: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
+    public var workspacePath: String?
+    public var workspaceName: String?
+    public var modelName: String?
+    public var status: SessionStatus
+    public var focus: String?
+    public var activeToolName: String?
+    public var activeToolId: String?
+    public var activeToolSummary: String?
+    public var activeToolStartedAt: Date?
+    public var activeToolLikelyNeedsApproval: Bool
+    public var steps: [StepItem]
+    public var pendingAction: PendingAction?
+    public var lastReplyPreview: String?
+    public var lastError: String?
+    public var lastHookEvent: String?
+    public var terminationReason: String?
+    public var transcriptPath: String?
+    public var source: EventSource
+    public var updatedAt: Date
+    public var unreadAlert: Bool
+    public var lastAlertFingerprint: String?
+
+    public init(
+        id: String,
+        title: String = "Antigravity 会话",
+        workspacePath: String? = nil,
+        workspaceName: String? = nil,
+        modelName: String? = nil,
+        status: SessionStatus = .idle,
+        focus: String? = nil,
+        activeToolName: String? = nil,
+        activeToolId: String? = nil,
+        activeToolSummary: String? = nil,
+        activeToolStartedAt: Date? = nil,
+        activeToolLikelyNeedsApproval: Bool = false,
+        steps: [StepItem] = [],
+        pendingAction: PendingAction? = nil,
+        lastReplyPreview: String? = nil,
+        lastError: String? = nil,
+        lastHookEvent: String? = nil,
+        terminationReason: String? = nil,
+        transcriptPath: String? = nil,
+        source: EventSource = .hook,
+        updatedAt: Date = Date(),
+        unreadAlert: Bool = false,
+        lastAlertFingerprint: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.workspacePath = workspacePath
+        self.workspaceName = workspaceName
+        self.modelName = modelName
+        self.status = status
+        self.focus = focus
+        self.activeToolName = activeToolName
+        self.activeToolId = activeToolId
+        self.activeToolSummary = activeToolSummary
+        self.activeToolStartedAt = activeToolStartedAt
+        self.activeToolLikelyNeedsApproval = activeToolLikelyNeedsApproval
+        self.steps = steps
+        self.pendingAction = pendingAction
+        self.lastReplyPreview = lastReplyPreview
+        self.lastError = lastError
+        self.lastHookEvent = lastHookEvent
+        self.terminationReason = terminationReason
+        self.transcriptPath = transcriptPath
+        self.source = source
+        self.updatedAt = updatedAt
+        self.unreadAlert = unreadAlert
+        self.lastAlertFingerprint = lastAlertFingerprint
+    }
+
+    public var completedStepsCount: Int {
+        steps.filter { $0.status == .done }.count
+    }
+
+    public var progressFraction: Double? {
+        guard !steps.isEmpty else { return nil }
+        return Double(completedStepsCount) / Double(steps.count)
+    }
+
+    public var currentInProgressStep: StepItem? {
+        steps.first(where: { $0.status == .inProgress })
+    }
+
+    /// Best one-line summary for compact/banner views.
+    public var liveSubtitle: String {
+        if let pending = pendingAction {
+            return pending.detail.isEmpty ? pending.title : pending.detail
+        }
+        if let focus, !focus.isEmpty {
+            return focus
+        }
+        if let currentStep = currentInProgressStep {
+            return currentStep.title
+        }
+        if let activeToolSummary, !activeToolSummary.isEmpty {
+            return activeToolSummary
+        }
+        if let activeToolName, !activeToolName.isEmpty {
+            return "正在执行 \(activeToolName)"
+        }
+        if let error = lastError, !error.isEmpty {
+            return error
+        }
+        if let reply = lastReplyPreview, !reply.isEmpty {
+            return reply
+        }
+        return status.displayTitle
+    }
+}
+
+public enum DisplayMode: String, Codable, CaseIterable, Sendable {
+    case alwaysVisible = "alwaysVisible"
+    case popupOnAlert = "popupOnAlert"
+
+    public var title: String {
+        switch self {
+        case .alwaysVisible: return "常驻顶部药丸"
+        case .popupOnAlert: return "仅进展/通知时弹出"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .alwaysVisible: return "常驻"
+        case .popupOnAlert: return "仅通知"
+        }
+    }
+}
+
+public enum ScreenPreference: String, Codable, CaseIterable, Sendable {
+    case builtInOrPrimary = "builtInOrPrimary"
+    case activeCursor = "activeCursor"
+    case fixedScreen = "fixedScreen"
+    case allScreens = "allScreens"
+
+    public var title: String {
+        switch self {
+        case .builtInOrPrimary: return "主屏 / 刘海屏"
+        case .activeCursor: return "跟随鼠标屏幕"
+        case .fixedScreen: return "固定指定屏幕"
+        case .allScreens: return "所有屏幕同时停靠"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .builtInOrPrimary: return "主屏"
+        case .activeCursor: return "跟随鼠标"
+        case .fixedScreen: return "固定屏幕"
+        case .allScreens: return "所有屏幕"
+        }
+    }
+}
+
+public enum MenuBarWidthMode: String, Codable, CaseIterable, Sendable {
+    case compact = "compact"
+    case adaptive = "adaptive"
+    case wide = "wide"
+
+    public var title: String {
+        switch self {
+        case .compact: return "紧凑"
+        case .adaptive: return "自动适配"
+        case .wide: return "宽松"
+        }
+    }
+
+    /// Fraction of safe available menu bar space used in compact mode.
+    public var widthScale: Double {
+        switch self {
+        case .compact: return 0.78
+        case .adaptive: return 1.0
+        case .wide: return 1.22
+        }
+    }
+}
+
+public struct AppSettings: Codable, Sendable, Equatable {
+    public var displayMode: DisplayMode
+    public var screenPreference: ScreenPreference
+    public var fixedScreenId: String?
+    public var fixedScreenName: String?
+    public var menuBarWidthMode: MenuBarWidthMode
+    public var notifyPending: Bool
+    public var notifyStalledTools: Bool
+    public var notifyCompleted: Bool
+    public var notifyError: Bool
+    public var notifyProgress: Bool
+    public var playSound: Bool
+    public var soundName: String
+    public var approvalWaitSeconds: Double
+    public var autoCollapseSeconds: Double
+    public var showSystemNotifications: Bool
+
+    public static let availableSounds: [String] = [
+        "Glass", "Ping", "Pop", "Hero", "Submarine", "Tink", "Purr", "Funk"
+    ]
+
+    public static let `default` = AppSettings(
+        displayMode: .alwaysVisible,
+        screenPreference: .builtInOrPrimary,
+        fixedScreenId: nil,
+        fixedScreenName: nil,
+        menuBarWidthMode: .adaptive,
+        notifyPending: true,
+        notifyStalledTools: false,
+        notifyCompleted: true,
+        notifyError: true,
+        notifyProgress: true,
+        playSound: true,
+        soundName: "Glass",
+        approvalWaitSeconds: 8.0,
+        autoCollapseSeconds: 5.0,
+        showSystemNotifications: true
+    )
+
+    public init(
+        displayMode: DisplayMode = .alwaysVisible,
+        screenPreference: ScreenPreference = .builtInOrPrimary,
+        fixedScreenId: String? = nil,
+        fixedScreenName: String? = nil,
+        menuBarWidthMode: MenuBarWidthMode = .adaptive,
+        notifyPending: Bool = true,
+        notifyStalledTools: Bool = false,
+        notifyCompleted: Bool = true,
+        notifyError: Bool = true,
+        notifyProgress: Bool = true,
+        playSound: Bool = true,
+        soundName: String = "Glass",
+        approvalWaitSeconds: Double = 8.0,
+        autoCollapseSeconds: Double = 5.0,
+        showSystemNotifications: Bool = true
+    ) {
+        self.displayMode = displayMode
+        self.screenPreference = screenPreference
+        self.fixedScreenId = fixedScreenId
+        self.fixedScreenName = fixedScreenName
+        self.menuBarWidthMode = menuBarWidthMode
+        self.notifyPending = notifyPending
+        self.notifyStalledTools = notifyStalledTools
+        self.notifyCompleted = notifyCompleted
+        self.notifyError = notifyError
+        self.notifyProgress = notifyProgress
+        self.playSound = playSound
+        self.soundName = soundName
+        self.approvalWaitSeconds = approvalWaitSeconds
+        self.autoCollapseSeconds = autoCollapseSeconds
+        self.showSystemNotifications = showSystemNotifications
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case displayMode, screenPreference, fixedScreenId, fixedScreenName, menuBarWidthMode
+        case notifyPending, notifyStalledTools, notifyCompleted, notifyError, notifyProgress
+        case playSound, soundName, approvalWaitSeconds, autoCollapseSeconds, showSystemNotifications
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings.default
+        self.displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? d.displayMode
+        self.screenPreference = try c.decodeIfPresent(ScreenPreference.self, forKey: .screenPreference) ?? d.screenPreference
+        self.fixedScreenId = try c.decodeIfPresent(String.self, forKey: .fixedScreenId)
+        self.fixedScreenName = try c.decodeIfPresent(String.self, forKey: .fixedScreenName)
+        self.menuBarWidthMode = try c.decodeIfPresent(MenuBarWidthMode.self, forKey: .menuBarWidthMode) ?? d.menuBarWidthMode
+        self.notifyPending = try c.decodeIfPresent(Bool.self, forKey: .notifyPending) ?? d.notifyPending
+        self.notifyStalledTools = try c.decodeIfPresent(Bool.self, forKey: .notifyStalledTools) ?? d.notifyStalledTools
+        self.notifyCompleted = try c.decodeIfPresent(Bool.self, forKey: .notifyCompleted) ?? d.notifyCompleted
+        self.notifyError = try c.decodeIfPresent(Bool.self, forKey: .notifyError) ?? d.notifyError
+        self.notifyProgress = try c.decodeIfPresent(Bool.self, forKey: .notifyProgress) ?? d.notifyProgress
+        self.playSound = try c.decodeIfPresent(Bool.self, forKey: .playSound) ?? d.playSound
+        self.soundName = try c.decodeIfPresent(String.self, forKey: .soundName) ?? d.soundName
+        self.approvalWaitSeconds = try c.decodeIfPresent(Double.self, forKey: .approvalWaitSeconds) ?? d.approvalWaitSeconds
+        self.autoCollapseSeconds = try c.decodeIfPresent(Double.self, forKey: .autoCollapseSeconds) ?? d.autoCollapseSeconds
+        self.showSystemNotifications = try c.decodeIfPresent(Bool.self, forKey: .showSystemNotifications) ?? d.showSystemNotifications
+    }
+}

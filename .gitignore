@@ -1,0 +1,13 @@
+# SwiftPM & Xcode build artifacts
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+
+# macOS & editor files
+.DS_Store
+*.swp
+*.swo
+*~
