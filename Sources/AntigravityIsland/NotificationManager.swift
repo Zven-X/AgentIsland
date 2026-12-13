@@ -24,12 +24,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
-            Task { @MainActor in
-                self?.notificationsAvailable = granted
-            }
-        }
         notificationsAvailable = true
+        Task { [weak self] in
+            let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+            self?.notificationsAvailable = granted
+        }
     }
 
     func playSound(named soundName: String) {
