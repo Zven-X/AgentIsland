@@ -28,7 +28,7 @@ struct SessionCardView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(session.title)
+                        Text(session.displaySessionName)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -38,6 +38,18 @@ struct SessionCardView: View {
                         Text(JSONHelpers.relativeTimeString(from: session.updatedAt))
                             .font(.system(size: 10, weight: .medium, design: .rounded))
                             .foregroundStyle(IslandTheme.mutedText)
+                    }
+
+                    if let cmd = session.displayCurrentCommand, !cmd.isEmpty, cmd != session.displaySessionName {
+                        HStack(spacing: 4) {
+                            Image(systemName: "text.bubble")
+                                .font(.system(size: 9))
+                                .foregroundStyle(IslandTheme.mutedText)
+                            Text(cmd)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.78))
+                                .lineLimit(1)
+                        }
                     }
 
                     HStack(spacing: 5) {
@@ -87,10 +99,10 @@ struct SessionCardView: View {
                         .strokeBorder(accent.opacity(0.32), lineWidth: 0.75)
                 )
             } else if session.status == .running {
-                // Live focus / active tool bar
+                // Live focus / active tool / thinking bar
                 HStack(spacing: 6) {
                     MiniEqualizerBars(color: accent)
-                    Text(session.liveSubtitle)
+                    Text(session.liveProcessSummary)
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.86))
                         .lineLimit(2)
@@ -217,11 +229,12 @@ struct SessionCardView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(IslandTheme.mutedText)
-                        .padding(5)
+                        .padding(6)
                         .background(Color.white.opacity(0.06), in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("暂时隐藏此会话卡片")
+                .help("关闭此会话卡片")
             }
             .padding(.top, 1)
         }

@@ -441,4 +441,51 @@ struct AntigravityIslandCoreTests {
         sDone.steps = sDone.steps.map { StepItem(index: $0.index, title: $0.title, status: .done) }
         #expect(sDone.displayStepNumber == 5)
     }
+
+    @Test("SessionState.compactTickerText includes session name, current command, and thinking/progress")
+    func compactTickerAndThinking() throws {
+        // 1. TranscriptParser captures thinking + multi-turn currentCommand
+        let lines = [
+            #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-14T06:00:00Z","content":"<USER_REQUEST>\n开发灵动岛应用\n</USER_REQUEST>"}"#,
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-14T06:00:05Z","content":"已完成初版"}"#,
+            #"{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-14T06:10:00Z","content":"<USER_REQUEST>\n修复关闭按钮和滚动显示\n</USER_REQUEST>"}"#,
+            #"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-14T06:10:02Z","thinking":"Inspecting session dismissal logic and marquee layout.","tool_calls":[{"name":"read_file","args":{"Path":"\"/Users/zven/Projects/AgentIsland/Sources/SessionMonitor.swift\""}}]}"#
+        ]
+        let refNow = ISO8601DateFormatter().date(from: "2026-12-14T06:10:05Z")!
+        let parsed = try #require(
+            TranscriptParser.parse(
+                data: Data(lines.joined(separator: "\n").utf8),
+                conversationId: "conv-ticker",
+                transcriptPath: "/tmp/transcript.jsonl",
+                fileModifiedAt: refNow,
+                now: refNow
+            )
+        )
+        #expect(parsed.displaySessionName == "开发灵动岛应用")
+        #expect(parsed.displayCurrentCommand == "修复关闭按钮和滚动显示")
+        #expect(parsed.thinkingSummary == "Inspecting session dismissal logic and marquee layout.")
+        #expect(parsed.compactTickerText.contains("开发灵动岛应用"))
+        #expect(parsed.compactTickerText.contains("修复关闭按钮和滚动显示"))
+        #expect(parsed.compactTickerText.contains("读取文件：SessionMonitor.swift"))
+
+        // 2. When no focus/activeTool is set, compactTickerText falls back to thinking summary
+        var thinkingOnly = parsed
+        thinkingOnly.activeToolName = nil
+        thinkingOnly.activeToolSummary = nil
+        thinkingOnly.focus = nil
+        #expect(thinkingOnly.compactTickerText == "开发灵动岛应用 · 修复关闭按钮和滚动显示 · 思考：Inspecting session dismissal logic and marquee layout.")
+
+        // 3. Explicit sessionName from hook payload + Turn 1 command avoids duplication
+        let hookPayload: [String: Any] = [
+            "conversationId": "conv-hook-name",
+            "hookEventName": "SessionStart",
+            "conversationTitle": "支付网关重构",
+            "workspacePaths": ["/Users/zven/Projects/checkout-service"],
+            "lastUserInput": "补充集成测试"
+        ]
+        let hookResult = try #require(HookPayloadParser.apply(payload: hookPayload, to: nil, now: refNow))
+        #expect(hookResult.session.displaySessionName == "支付网关重构")
+        #expect(hookResult.session.displayCurrentCommand == "补充集成测试")
+        #expect(hookResult.session.compactTickerText == "支付网关重构 · 补充集成测试 · 思考中…")
+    }
 }

@@ -87,6 +87,9 @@ final class IslandStateController {
         monitor.onToastChanged = { [weak self] _ in
             self?.onLayoutChange?()
         }
+        monitor.onSessionsChanged = { [weak self] in
+            self?.onLayoutChange?()
+        }
     }
 
     var isAnyExpanded: Bool {
@@ -153,7 +156,7 @@ final class IslandStateController {
         let m = metrics(for: screenId)
         return MenuBarLayoutCalculator.compactLayout(
             for: m,
-            hasActiveSessions: !monitor.sessions.isEmpty,
+            hasActiveSessions: monitor.primarySession != nil,
             widthMode: settingsStore.settings.menuBarWidthMode
         )
     }

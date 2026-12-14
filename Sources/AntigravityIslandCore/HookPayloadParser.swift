@@ -68,9 +68,21 @@ public enum HookPayloadParser {
             session.modelName = model
         }
 
+        if let rawName = JSONHelpers.unwrapString(payload["conversationTitle"])
+            ?? JSONHelpers.unwrapString(payload["sessionName"])
+            ?? JSONHelpers.unwrapString(payload["sessionTitle"])
+            ?? JSONHelpers.unwrapString(payload["title"])
+            ?? JSONHelpers.unwrapString(payload["summary"]) {
+            let trimmed = JSONHelpers.truncate(rawName, maxLength: 56)
+            if !trimmed.isEmpty && trimmed != "Antigravity 会话" {
+                session.sessionName = trimmed
+            }
+        }
+
         if let lastInput = JSONHelpers.cleanUserPrompt(JSONHelpers.unwrapString(payload["lastUserInput"])),
            !lastInput.isEmpty {
-            if session.title == "Antigravity 会话" || session.title.isEmpty {
+            session.currentCommand = lastInput
+            if session.title == "Antigravity 会话" || session.title.isEmpty || session.title.hasSuffix("新会话") {
                 session.title = lastInput
             }
         }
@@ -97,10 +109,14 @@ public enum HookPayloadParser {
                 session.lastError = nil
                 session.terminationReason = nil
                 session.unreadAlert = false
+                session.focus = nil
+                session.thinkingSummary = nil
                 if let lastInput = JSONHelpers.cleanUserPrompt(JSONHelpers.unwrapString(payload["lastUserInput"])),
-                   !lastInput.isEmpty,
-                   session.title == "Antigravity 会话" || session.title.hasSuffix("新会话") {
-                    session.title = lastInput
+                   !lastInput.isEmpty {
+                    session.currentCommand = lastInput
+                    if session.title == "Antigravity 会话" || session.title.hasSuffix("新会话") {
+                        session.title = lastInput
+                    }
                 }
             }
             if session.status != .waitingForInput {

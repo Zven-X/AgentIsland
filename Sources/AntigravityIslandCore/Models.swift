@@ -137,6 +137,9 @@ public struct IslandAlert: Sendable, Equatable, Identifiable {
 public struct SessionState: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var title: String
+    public var sessionName: String?
+    public var currentCommand: String?
+    public var thinkingSummary: String?
     public var workspacePath: String?
     public var workspaceName: String?
     public var modelName: String?
@@ -163,6 +166,9 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
     public init(
         id: String,
         title: String = "Antigravity 会话",
+        sessionName: String? = nil,
+        currentCommand: String? = nil,
+        thinkingSummary: String? = nil,
         workspacePath: String? = nil,
         workspaceName: String? = nil,
         modelName: String? = nil,
@@ -188,6 +194,9 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
     ) {
         self.id = id
         self.title = title
+        self.sessionName = sessionName
+        self.currentCommand = currentCommand
+        self.thinkingSummary = thinkingSummary
         self.workspacePath = workspacePath
         self.workspaceName = workspaceName
         self.modelName = modelName
@@ -241,6 +250,98 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         steps.first(where: { $0.status == .inProgress })
     }
 
+    private static func isGenericTitle(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == "Antigravity 会话" || trimmed.hasSuffix("新会话")
+    }
+
+    /// Displayable session name (会话名称): prefers explicit conversation title,
+    /// then the initial topic title (when different from the current turn command), then workspace name.
+    public var displaySessionName: String {
+        if let name = sessionName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCmd = currentCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !Self.isGenericTitle(cleanTitle), let cleanCmd, !cleanCmd.isEmpty, cleanTitle != cleanCmd {
+            return cleanTitle
+        }
+        if let ws = workspaceName?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
+            return ws
+        }
+        if !cleanTitle.isEmpty {
+            return cleanTitle
+        }
+        return "Antigravity 会话"
+    }
+
+    /// Current user turn instruction (当前会话指令).
+    public var displayCurrentCommand: String? {
+        if let cmd = currentCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+            return cmd
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !Self.isGenericTitle(cleanTitle) {
+            return cleanTitle
+        }
+        return nil
+    }
+
+    /// Best one-line summary for thinking or task progress (思考 or 任务进程).
+    public var liveProcessSummary: String {
+        if let pending = pendingAction {
+            if pending.detail.isEmpty {
+                return pending.title
+            }
+            if pending.detail.contains(pending.title) {
+                return pending.detail
+            }
+            return "\(pending.title)：\(pending.detail)"
+        }
+        if let focus, !focus.isEmpty {
+            return focus
+        }
+        if let currentStep = currentInProgressStep {
+            return currentStep.title
+        }
+        if let activeToolSummary, !activeToolSummary.isEmpty {
+            return activeToolSummary
+        }
+        if let activeToolName, !activeToolName.isEmpty {
+            return "正在执行 \(activeToolName)"
+        }
+        if let thinkingSummary, !thinkingSummary.isEmpty {
+            return "思考：\(thinkingSummary)"
+        }
+        if status == .running {
+            return "思考中…"
+        }
+        if let error = lastError, !error.isEmpty {
+            return error
+        }
+        if let reply = lastReplyPreview, !reply.isEmpty {
+            return reply
+        }
+        return status.displayTitle
+    }
+
+    /// Scrolling compact pill ticker: 会话名称 · 当前会话指令 · 思考 or 任务进程.
+    public var compactTickerText: String {
+        var parts: [String] = []
+        let name = displaySessionName
+        if !name.isEmpty {
+            parts.append(name)
+        }
+        if let cmd = displayCurrentCommand, !cmd.isEmpty, cmd != name {
+            parts.append(cmd)
+        }
+        let process = liveProcessSummary
+        if !process.isEmpty, !parts.contains(process) {
+            parts.append(process)
+        }
+        return parts.joined(separator: " · ")
+    }
+
     /// Best one-line summary for compact/banner views.
     public var liveSubtitle: String {
         if let pending = pendingAction {
@@ -257,6 +358,9 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         }
         if let activeToolName, !activeToolName.isEmpty {
             return "正在执行 \(activeToolName)"
+        }
+        if let thinkingSummary, !thinkingSummary.isEmpty {
+            return "思考：\(thinkingSummary)"
         }
         if let error = lastError, !error.isEmpty {
             return error

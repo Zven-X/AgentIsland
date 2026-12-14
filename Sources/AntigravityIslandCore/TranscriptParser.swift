@@ -96,8 +96,11 @@ public enum TranscriptParser {
                 hasRunningGenericStep = false
                 session.pendingAction = nil
                 session.lastError = nil
+                session.focus = nil
+                session.thinkingSummary = nil
                 if let rawContent = JSONHelpers.unwrapString(obj["content"]),
                    let cleaned = JSONHelpers.cleanUserPrompt(rawContent) {
+                    session.currentCommand = cleaned
                     if session.title == "Antigravity 会话" {
                         session.title = cleaned
                     }
@@ -105,6 +108,12 @@ public enum TranscriptParser {
             } else if stepType == "PLANNER_RESPONSE" {
                 if let model = JSONHelpers.friendlyModelName(JSONHelpers.unwrapString(obj["model"])) {
                     session.modelName = model
+                }
+                if let thinking = JSONHelpers.unwrapString(obj["thinking"]) {
+                    let trimmed = thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        session.thinkingSummary = JSONHelpers.truncate(trimmed, maxLength: 90)
+                    }
                 }
                 if let reply = JSONHelpers.unwrapString(obj["content"]), !reply.isEmpty {
                     session.lastReplyPreview = JSONHelpers.truncate(reply, maxLength: 100)

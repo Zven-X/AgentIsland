@@ -173,10 +173,13 @@ struct DynamicIslandRootView: View {
                         size: 7
                     )
                     if showWingText {
-                        Text(compactLeftLabel(for: primary))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
+                        MarqueeText(
+                            text: primary.compactTickerText,
+                            font: .system(size: 10, weight: .semibold),
+                            color: .white.opacity(0.92),
+                            speed: 24,
+                            gap: 22
+                        )
                     }
                 } else {
                     Image(systemName: "orbit")
@@ -219,17 +222,13 @@ struct DynamicIslandRootView: View {
                     size: isSlimHeight ? 6.5 : 7.5
                 )
 
-                Text(
-                    isTightWidth
-                        ? compactLeftLabel(for: primary)
-                        : (primary.status.isUrgent ? (primary.pendingAction?.title ?? primary.title) : primary.liveSubtitle)
+                MarqueeText(
+                    text: primary.compactTickerText,
+                    font: .system(size: isSlimHeight ? 10.5 : 11.5, weight: .medium),
+                    color: .white.opacity(0.92),
+                    speed: 28,
+                    gap: 28
                 )
-                .font(.system(size: isSlimHeight ? 10.5 : 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-                Spacer(minLength: 2)
 
                 compactRightBadge(tight: isTightWidth)
             } else {
@@ -248,17 +247,6 @@ struct DynamicIslandRootView: View {
         }
         .padding(.horizontal, isTightWidth ? 8 : 10)
         .frame(height: islandSize.height)
-    }
-
-    private func compactLeftLabel(for session: SessionState) -> String {
-        switch session.status {
-        case .waitingForInput: return "待处理"
-        case .needsApproval: return "待审批"
-        case .error: return "出错"
-        case .running: return "运行中"
-        case .completed: return "已完成"
-        case .idle: return "就绪"
-        }
     }
 
     @ViewBuilder
@@ -291,10 +279,6 @@ struct DynamicIslandRootView: View {
                         .foregroundStyle(IslandTheme.cyan)
                 }
             }
-        } else if let primary = controller.monitor.primarySession, primary.status == .completed {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(IslandTheme.emerald)
         } else {
             Circle()
                 .fill(controller.monitor.hookStatus.isInstalled ? IslandTheme.emerald.opacity(0.8) : IslandTheme.amber.opacity(0.8))
@@ -502,6 +486,9 @@ struct DynamicIslandRootView: View {
                         Text("清理已完成")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(IslandTheme.mutedText)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }

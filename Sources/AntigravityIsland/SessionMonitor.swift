@@ -18,11 +18,13 @@ final class SessionMonitor {
     private var hookSessionsById: [String: SessionState] = [:]
     private var transcriptSessionsById: [String: SessionState] = [:]
     private var demoSessionsById: [String: SessionState] = [:]
-    private var dismissedIds: Set<String> = []
+    private var dismissedWatermarks: [String: Date] = [:]
     private var seenAlertFingerprints: Set<String> = []
     private var previousSnapshotById: [String: SessionState] = [:]
     private var transcriptFileCache: [String: (mtime: Date, size: UInt64, session: SessionState)] = [:]
     private var hasCompletedInitialLoad = false
+
+    private static let dismissedDefaultsKey = "com.antigravity.island.dismissedWatermarks"
 
     private var socketFD: Int32 = -1
     private var socketSource: DispatchSourceRead?
@@ -36,10 +38,12 @@ final class SessionMonitor {
 
     var onUrgentAlert: ((IslandAlert) -> Void)?
     var onToastChanged: ((IslandAlert?) -> Void)?
+    var onSessionsChanged: (() -> Void)?
 
     init(settingsStore: SettingsStore) {
         self.settingsStore = settingsStore
         try? SharedPaths.ensureDirectoriesExist()
+        loadDismissedWatermarks()
         refreshHookStatus()
     }
 
@@ -61,9 +65,10 @@ final class SessionMonitor {
         sessions.filter { $0.unreadAlert || $0.status.isUrgent }.count
     }
 
-    /// Top priority session to represent in compact pill mode.
+    /// Top priority active/urgent session to represent in compact pill mode.
+    /// Returns nil when no task is running, waiting, or in error so the island returns to standby.
     var primarySession: SessionState? {
-        sessions.first
+        sessions.first(where: { $0.status.isActive || $0.status.isUrgent })
     }
 
     // MARK: - Lifecycle
@@ -331,7 +336,7 @@ final class SessionMonitor {
                     seenAlertFingerprints.insert(fp)
                     let alert = IslandAlert(
                         sessionId: s.id,
-                        sessionTitle: s.title,
+                        sessionTitle: s.displaySessionName,
                         workspaceName: s.workspaceName,
                         kind: .pendingAction,
                         headline: "待审批 · \(toolName)",
@@ -365,19 +370,20 @@ final class SessionMonitor {
             .union(demoSessionsById.keys)
 
         var mergedList: [SessionState] = []
+        var watermarksChanged = false
 
         for id in allIds {
-            if dismissedIds.contains(id) {
-                // Re-show if updated after dismissal (new activity!)
+            if let watermark = dismissedWatermarks[id] {
+                // Re-show only if genuinely updated after dismissal (new activity!)
                 let latestUpdate = max(
                     hookSessionsById[id]?.updatedAt ?? .distantPast,
                     max(transcriptSessionsById[id]?.updatedAt ?? .distantPast, demoSessionsById[id]?.updatedAt ?? .distantPast)
                 )
-                let prevUpdate = previousSnapshotById[id]?.updatedAt ?? .distantPast
-                if latestUpdate <= prevUpdate {
+                if latestUpdate <= watermark {
                     continue
                 }
-                dismissedIds.remove(id)
+                dismissedWatermarks.removeValue(forKey: id)
+                watermarksChanged = true
             }
 
             var merged: SessionState
@@ -434,9 +440,20 @@ final class SessionMonitor {
             }
         }
 
+        let previousPrimaryId = primarySession?.id
+        let previousCount = sessions.count
+
+        if watermarksChanged {
+            saveDismissedWatermarks()
+        }
+
         self.sessions = mergedList
         sortSessionsInPlace()
         self.lastRefreshAt = Date()
+
+        if primarySession?.id != previousPrimaryId || sessions.count != previousCount {
+            onSessionsChanged?()
+        }
 
         // Auto-dismiss pending-action toast if the underlying session is no longer waiting/needsApproval
         if let toast = activeToast, toast.kind == .pendingAction,
@@ -458,6 +475,15 @@ final class SessionMonitor {
         if (result.title == "Antigravity 会话" || result.title.hasSuffix("新会话")) &&
             transcript.title != "Antigravity 会话" {
             result.title = transcript.title
+        }
+        if result.sessionName == nil, let name = transcript.sessionName {
+            result.sessionName = name
+        }
+        if result.currentCommand == nil || (transcript.updatedAt >= hook.updatedAt && transcript.currentCommand != nil) {
+            result.currentCommand = transcript.currentCommand
+        }
+        if result.thinkingSummary == nil || (transcript.updatedAt >= hook.updatedAt && transcript.thinkingSummary != nil) {
+            result.thinkingSummary = transcript.thinkingSummary
         }
         if result.lastReplyPreview == nil || (transcript.updatedAt >= hook.updatedAt && transcript.lastReplyPreview != nil) {
             result.lastReplyPreview = transcript.lastReplyPreview
@@ -548,7 +574,7 @@ final class SessionMonitor {
             if fp.hasPrefix("pending:") && cfg.notifyPending {
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .pendingAction,
                     headline: current.pendingAction?.title ?? "待处理事项",
@@ -560,7 +586,7 @@ final class SessionMonitor {
             if fp.hasPrefix("error:") && cfg.notifyError {
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .error,
                     headline: "会话执行异常",
@@ -572,7 +598,7 @@ final class SessionMonitor {
             if fp.hasPrefix("completed:") && cfg.notifyCompleted {
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .completed,
                     headline: "任务已完成",
@@ -591,7 +617,7 @@ final class SessionMonitor {
                 }
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .progress,
                     headline: headline,
@@ -609,7 +635,7 @@ final class SessionMonitor {
             if (current.status == .waitingForInput || current.status == .needsApproval) && cfg.notifyPending {
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .pendingAction,
                     headline: current.pendingAction?.title ?? "待处理事项",
@@ -619,7 +645,7 @@ final class SessionMonitor {
             } else if current.status == .completed && previous.status == .running && cfg.notifyCompleted && Date().timeIntervalSince(current.updatedAt) <= 60 {
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .completed,
                     headline: "任务已完成",
@@ -629,7 +655,7 @@ final class SessionMonitor {
             } else if current.status == .error && cfg.notifyError {
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .error,
                     headline: "执行出错",
@@ -644,7 +670,7 @@ final class SessionMonitor {
             if focusChanged || stepsAdvanced {
                 let alert = IslandAlert(
                     sessionId: current.id,
-                    sessionTitle: current.title,
+                    sessionTitle: current.displaySessionName,
                     workspaceName: current.workspaceName,
                     kind: .progress,
                     headline: stepsAdvanced && !current.steps.isEmpty
@@ -715,20 +741,85 @@ final class SessionMonitor {
     }
 
     func dismissSession(sessionId: String) {
-        dismissedIds.insert(sessionId)
+        let existing = sessions.first(where: { $0.id == sessionId })
+        let watermark = max(
+            Date(),
+            max(
+                existing?.updatedAt ?? .distantPast,
+                max(
+                    hookSessionsById[sessionId]?.updatedAt ?? .distantPast,
+                    max(transcriptSessionsById[sessionId]?.updatedAt ?? .distantPast, demoSessionsById[sessionId]?.updatedAt ?? .distantPast)
+                )
+            )
+        )
+        dismissedWatermarks[sessionId] = watermark
+        saveDismissedWatermarks()
+
         demoSessionsById.removeValue(forKey: sessionId)
+        if existing == nil || existing?.status == .completed || existing?.status == .idle {
+            hookSessionsById.removeValue(forKey: sessionId)
+            SessionFileStore.removeSessionFile(id: sessionId)
+        }
         if activeToast?.sessionId == sessionId {
             dismissToast()
         }
         sessions.removeAll { $0.id == sessionId }
+        onSessionsChanged?()
     }
 
     func clearCompletedSessions() {
-        for s in sessions where s.status == .completed || s.status == .idle {
-            dismissedIds.insert(s.id)
+        let now = Date()
+        let toClear = sessions.filter { $0.status == .completed || $0.status == .idle }
+        guard !toClear.isEmpty else { return }
+
+        let clearedIds = Set(toClear.map(\.id))
+        for s in toClear {
+            let watermark = max(
+                now,
+                max(
+                    s.updatedAt,
+                    max(
+                        hookSessionsById[s.id]?.updatedAt ?? .distantPast,
+                        max(transcriptSessionsById[s.id]?.updatedAt ?? .distantPast, demoSessionsById[s.id]?.updatedAt ?? .distantPast)
+                    )
+                )
+            )
+            dismissedWatermarks[s.id] = watermark
             demoSessionsById.removeValue(forKey: s.id)
+            hookSessionsById.removeValue(forKey: s.id)
+            SessionFileStore.removeSessionFile(id: s.id)
         }
-        sessions.removeAll { $0.status == .completed || $0.status == .idle }
+        saveDismissedWatermarks()
+
+        if let toast = activeToast, clearedIds.contains(toast.sessionId) {
+            dismissToast()
+        }
+        sessions.removeAll { clearedIds.contains($0.id) }
+        onSessionsChanged?()
+    }
+
+    private func loadDismissedWatermarks() {
+        guard let stored = UserDefaults.standard.dictionary(forKey: Self.dismissedDefaultsKey) as? [String: Double] else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-24 * 3600)
+        var restored: [String: Date] = [:]
+        for (id, ts) in stored {
+            let date = Date(timeIntervalSince1970: ts)
+            if date > cutoff {
+                restored[id] = date
+            }
+        }
+        dismissedWatermarks = restored
+    }
+
+    private func saveDismissedWatermarks() {
+        let cutoff = Date().addingTimeInterval(-24 * 3600)
+        var serialized: [String: Double] = [:]
+        for (id, date) in dismissedWatermarks where date > cutoff {
+            serialized[id] = date.timeIntervalSince1970
+        }
+        UserDefaults.standard.set(serialized, forKey: Self.dismissedDefaultsKey)
     }
 
     // MARK: - Hook Installation Management
@@ -764,7 +855,8 @@ final class SessionMonitor {
     func runDemoSimulation() {
         demoTask?.cancel()
         let demoId = "demo-session-preview"
-        dismissedIds.remove(demoId)
+        dismissedWatermarks.removeValue(forKey: demoId)
+        saveDismissedWatermarks()
 
         demoTask = Task { [weak self] in
             guard let self else { return }
@@ -774,6 +866,9 @@ final class SessionMonitor {
             let s1 = SessionState(
                 id: demoId,
                 title: "重构支付网关并补充集成测试",
+                sessionName: "支付网关重构",
+                currentCommand: "重构支付网关并补充集成测试",
+                thinkingSummary: "梳理现有 Webhook 验签逻辑并设计幂等重试队列",
                 workspacePath: "/Users/zven/Projects/checkout-service",
                 workspaceName: "checkout-service",
                 modelName: "Gemini 4",

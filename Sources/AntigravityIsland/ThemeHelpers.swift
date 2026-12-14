@@ -116,3 +116,102 @@ struct MiniEqualizerBars: View {
     private let heightsA: [CGFloat] = [5, 11, 7]
     private let heightsB: [CGFloat] = [11, 5, 10]
 }
+
+/// Smooth horizontal marquee ticker for compact Dynamic Island text that overflows its pill width.
+struct MarqueeText: View {
+    let text: String
+    let font: Font
+    let color: Color
+    var speed: CGFloat = 28
+    var gap: CGFloat = 28
+    var initialPause: Double = 1.0
+
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var startDate: Date = Date()
+
+    private var shouldScroll: Bool {
+        containerWidth > 0 && textWidth > containerWidth + 1
+    }
+
+    var body: some View {
+        // Use a hidden single-line template to lock exact natural line height without expanding vertically.
+        Text("Ag")
+            .font(font)
+            .lineLimit(1)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { containerWidth = geo.size.width }
+                        .onChange(of: geo.size.width) { _, newW in containerWidth = newW }
+                }
+            )
+            .overlay(alignment: .leading) {
+                // Hidden intrinsic width measurer
+                Text(text)
+                    .font(font)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .hidden()
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { textWidth = geo.size.width }
+                                .onChange(of: geo.size.width) { _, newW in textWidth = newW }
+                        }
+                    )
+            }
+            .overlay(alignment: .leading) {
+                if shouldScroll {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                        let elapsed = max(0, context.date.timeIntervalSince(startDate))
+                        let cycleDistance = textWidth + gap
+                        let scrollDuration = Double(cycleDistance / max(1, speed))
+                        let totalCycle = initialPause + scrollDuration
+                        let phase = totalCycle > 0 ? elapsed.truncatingRemainder(dividingBy: totalCycle) : 0
+                        let offsetX: CGFloat = phase <= initialPause ? 0 : -CGFloat(phase - initialPause) * speed
+
+                        HStack(spacing: gap) {
+                            Text(text)
+                                .font(font)
+                                .foregroundStyle(color)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text(text)
+                                .font(font)
+                                .foregroundStyle(color)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .offset(x: offsetX)
+                    }
+                    .frame(width: containerWidth, alignment: .leading)
+                    .clipped()
+                    .mask(edgeFadeMask)
+                } else {
+                    Text(text)
+                        .font(font)
+                        .foregroundStyle(color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .onAppear { startDate = Date() }
+            .onChange(of: text) { _, _ in startDate = Date() }
+    }
+
+    private var edgeFadeMask: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0.0),
+                .init(color: .black, location: 0.05),
+                .init(color: .black, location: 0.92),
+                .init(color: .clear, location: 1.0)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+}
