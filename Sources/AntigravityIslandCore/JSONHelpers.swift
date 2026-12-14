@@ -106,6 +106,26 @@ public enum JSONHelpers {
         return name.isEmpty ? nil : name
     }
 
+    /// Extracts the real conversation title from a `ConversationService/GetConversation` JSON response.
+    /// Prefers user-edited `annotations.title`, falling back to auto-generated `state.summary`.
+    public static func extractConversationTitle(from responseData: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any] else {
+            return nil
+        }
+        let conv = (root["conversation"] as? [String: Any]) ?? root
+        if let annotations = conv["annotations"] as? [String: Any],
+           let title = unwrapString(annotations["title"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return truncate(title, maxLength: 56)
+        }
+        if let state = conv["state"] as? [String: Any],
+           let summary = unwrapString(state["summary"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty {
+            return truncate(summary, maxLength: 56)
+        }
+        return nil
+    }
+
     public static func friendlyModelName(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty, raw.lowercased() != "auto" else { return nil }
         let lower = raw.lowercased()

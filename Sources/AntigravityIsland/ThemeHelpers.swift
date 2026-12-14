@@ -118,13 +118,20 @@ struct MiniEqualizerBars: View {
 }
 
 /// Smooth horizontal marquee ticker for compact Dynamic Island text that overflows its pill width.
+/// Supports both single-task continuous looping and multi-task rotation (calls `onCycleComplete`
+/// once the text finishes scrolling across or reaches `maxDisplayDuration`, whichever comes first).
 struct MarqueeText: View {
     let text: String
     let font: Font
     let color: Color
+    var itemKey: String = ""
     var speed: CGFloat = 28
     var gap: CGFloat = 28
-    var initialPause: Double = 1.0
+    var initialPause: Double = 0.8
+    var tailPause: Double = 0.5
+    var isRotating: Bool = false
+    var maxDisplayDuration: Double? = nil
+    var onCycleComplete: (() -> Void)? = nil
 
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
@@ -132,6 +139,10 @@ struct MarqueeText: View {
 
     private var shouldScroll: Bool {
         containerWidth > 0 && textWidth > containerWidth + 1
+    }
+
+    private var rotationTaskKey: String {
+        "\(isRotating)-\(itemKey)"
     }
 
     var body: some View {
@@ -167,25 +178,39 @@ struct MarqueeText: View {
                 if shouldScroll {
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                         let elapsed = max(0, context.date.timeIntervalSince(startDate))
-                        let cycleDistance = textWidth + gap
-                        let scrollDuration = Double(cycleDistance / max(1, speed))
-                        let totalCycle = initialPause + scrollDuration
-                        let phase = totalCycle > 0 ? elapsed.truncatingRemainder(dividingBy: totalCycle) : 0
-                        let offsetX: CGFloat = phase <= initialPause ? 0 : -CGFloat(phase - initialPause) * speed
+                        if isRotating {
+                            let overflowDistance = max(0, textWidth - containerWidth)
+                            let offsetX: CGFloat = elapsed <= initialPause
+                                ? 0
+                                : -min(overflowDistance, CGFloat(elapsed - initialPause) * speed)
 
-                        HStack(spacing: gap) {
                             Text(text)
                                 .font(font)
                                 .foregroundStyle(color)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
-                            Text(text)
-                                .font(font)
-                                .foregroundStyle(color)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                                .offset(x: offsetX)
+                        } else {
+                            let cycleDistance = textWidth + gap
+                            let scrollDuration = Double(cycleDistance / max(1, speed))
+                            let totalCycle = initialPause + scrollDuration
+                            let phase = totalCycle > 0 ? elapsed.truncatingRemainder(dividingBy: totalCycle) : 0
+                            let offsetX: CGFloat = phase <= initialPause ? 0 : -CGFloat(phase - initialPause) * speed
+
+                            HStack(spacing: gap) {
+                                Text(text)
+                                    .font(font)
+                                    .foregroundStyle(color)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(text)
+                                    .font(font)
+                                    .foregroundStyle(color)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .offset(x: offsetX)
                         }
-                        .offset(x: offsetX)
                     }
                     .frame(width: containerWidth, alignment: .leading)
                     .clipped()
@@ -199,7 +224,36 @@ struct MarqueeText: View {
                 }
             }
             .onAppear { startDate = Date() }
-            .onChange(of: text) { _, _ in startDate = Date() }
+            .onChange(of: itemKey) { _, _ in startDate = Date() }
+            .onChange(of: text) { _, _ in
+                if !isRotating {
+                    startDate = Date()
+                }
+            }
+            .task(id: rotationTaskKey) {
+                guard isRotating, let onCycleComplete else { return }
+                startDate = Date()
+                // Allow GeometryReader to measure widths on first frame
+                try? await Task.sleep(for: .milliseconds(80))
+                while !Task.isCancelled {
+                    let cap = max(1.5, maxDisplayDuration ?? 5.0)
+                    let elapsed = Date().timeIntervalSince(startDate)
+                    let targetDuration: Double
+                    if containerWidth > 0 && textWidth > containerWidth + 1 {
+                        let overflow = textWidth - containerWidth
+                        let naturalComplete = initialPause + Double(overflow / max(1, speed)) + tailPause
+                        targetDuration = min(naturalComplete, cap)
+                    } else {
+                        targetDuration = min(2.5, cap)
+                    }
+                    if elapsed >= targetDuration {
+                        onCycleComplete()
+                        return
+                    }
+                    let step = max(0.05, min(0.15, targetDuration - elapsed))
+                    try? await Task.sleep(for: .seconds(step))
+                }
+            }
     }
 
     private var edgeFadeMask: some View {

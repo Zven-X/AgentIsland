@@ -5,6 +5,43 @@ struct DynamicIslandRootView: View {
     @Bindable var controller: IslandStateController
     let screenId: String
 
+    @State private var rotatedSessionId: String?
+
+    private var activeCompactSessions: [SessionState] {
+        controller.monitor.compactActiveSessions
+    }
+
+    private var displayedCompactSession: SessionState? {
+        let list = activeCompactSessions
+        guard !list.isEmpty else { return nil }
+        if let currentId = rotatedSessionId,
+           let match = list.first(where: { $0.id == currentId }) {
+            return match
+        }
+        return list.first
+    }
+
+    private var displayedCompactIndex: Int {
+        let list = activeCompactSessions
+        guard let current = displayedCompactSession,
+              let idx = list.firstIndex(where: { $0.id == current.id }) else {
+            return 0
+        }
+        return idx
+    }
+
+    private func advanceCompactRotation() {
+        let list = activeCompactSessions
+        guard list.count > 1 else {
+            rotatedSessionId = list.first?.id
+            return
+        }
+        let nextIdx = (displayedCompactIndex + 1) % list.count
+        withAnimation(.easeInOut(duration: 0.22)) {
+            rotatedSessionId = list[nextIdx].id
+        }
+    }
+
     private var metrics: ScreenMetrics {
         controller.metrics(for: screenId)
     }
@@ -29,7 +66,7 @@ struct DynamicIslandRootView: View {
         if let toast = controller.monitor.activeToast {
             return IslandTheme.color(for: toast.kind)
         }
-        if let primary = controller.monitor.primarySession, primary.status.isUrgent || primary.status == .running {
+        if let primary = displayedCompactSession, primary.status.isUrgent || primary.status == .running {
             return IslandTheme.color(for: primary.status)
         }
         return Color.white.opacity(0.28)
@@ -160,7 +197,9 @@ struct DynamicIslandRootView: View {
     private var notchCompactPill: some View {
         let wingW = compactLayout.notchWingWidth
         let showWingText = wingW >= 62
-        let primary = controller.monitor.primarySession
+        let primary = displayedCompactSession
+        let isRotating = activeCompactSessions.count > 1
+        let maxRotateSec = controller.settingsStore.settings.multiTaskRotateSeconds
         let statusColor = primary.map { IslandTheme.color(for: $0.status) } ?? IslandTheme.slate
 
         return HStack(spacing: 0) {
@@ -177,8 +216,12 @@ struct DynamicIslandRootView: View {
                             text: primary.compactTickerText,
                             font: .system(size: 10, weight: .semibold),
                             color: .white.opacity(0.92),
+                            itemKey: primary.id,
                             speed: 24,
-                            gap: 22
+                            gap: 22,
+                            isRotating: isRotating,
+                            maxDisplayDuration: maxRotateSec,
+                            onCycleComplete: { advanceCompactRotation() }
                         )
                     }
                 } else {
@@ -209,7 +252,9 @@ struct DynamicIslandRootView: View {
     }
 
     private var menuBarCompactPill: some View {
-        let primary = controller.monitor.primarySession
+        let primary = displayedCompactSession
+        let isRotating = activeCompactSessions.count > 1
+        let maxRotateSec = controller.settingsStore.settings.multiTaskRotateSeconds
         let statusColor = primary.map { IslandTheme.color(for: $0.status) } ?? IslandTheme.cyan
         let isSlimHeight = islandSize.height <= 26
         let isTightWidth = islandSize.width < 185
@@ -226,8 +271,12 @@ struct DynamicIslandRootView: View {
                     text: primary.compactTickerText,
                     font: .system(size: isSlimHeight ? 10.5 : 11.5, weight: .medium),
                     color: .white.opacity(0.92),
+                    itemKey: primary.id,
                     speed: 28,
-                    gap: 28
+                    gap: 28,
+                    isRotating: isRotating,
+                    maxDisplayDuration: maxRotateSec,
+                    onCycleComplete: { advanceCompactRotation() }
                 )
 
                 compactRightBadge(tight: isTightWidth)
@@ -269,7 +318,17 @@ struct DynamicIslandRootView: View {
             HStack(spacing: 3.5) {
                 MiniEqualizerBars(color: IslandTheme.cyan)
                     .scaleEffect(tight ? 0.85 : 1.0)
-                if !tight, let primary = controller.monitor.runningSessions.first, !primary.steps.isEmpty {
+                if activeCompactSessions.count > 1 {
+                    if !tight {
+                        Text("\(displayedCompactIndex + 1)/\(activeCompactSessions.count)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(IslandTheme.cyan)
+                    } else {
+                        Text("\(runningCount)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(IslandTheme.cyan)
+                    }
+                } else if !tight, let primary = controller.monitor.runningSessions.first, !primary.steps.isEmpty {
                     Text("\(primary.displayStepNumber)/\(primary.steps.count)")
                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(IslandTheme.cyan)

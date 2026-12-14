@@ -255,15 +255,44 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         return trimmed.isEmpty || trimmed == "Antigravity 会话" || trimmed.hasSuffix("新会话")
     }
 
+    /// Detects context-free short follow-up prompts (e.g. "继续", "再提交一个 commit") that make poor session titles
+    /// when a workspace name is available as a cleaner identifier.
+    public static func isLowSignalFollowUpTitle(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isGenericTitle(trimmed) { return true }
+        let lower = trimmed.lowercased()
+        let exactFollowUps: Set<String> = [
+            "好", "好的", "可以", "行", "继续", "确认", "同意", "重试", "再来一次",
+            "ok", "okay", "yes", "y", "go", "continue", "proceed", "retry",
+            "commit", "push", "提交", "推送", "提交并推送"
+        ]
+        if exactFollowUps.contains(lower) { return true }
+
+        // Short git/follow-up commands without feature context
+        if trimmed.count <= 18 {
+            let followUpSubstrings = [
+                "提交一个 commit", "提交一下", "提交并推送", "推送一下", "再提交", "git push", "git commit"
+            ]
+            if followUpSubstrings.contains(where: { lower.contains($0) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Displayable session name (会话名称): prefers explicit conversation title,
-    /// then the initial topic title (when different from the current turn command), then workspace name.
+    /// then the initial topic title (when meaningful and different from the current turn command), then workspace name.
     public var displaySessionName: String {
         if let name = sessionName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             return name
         }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCmd = currentCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !Self.isGenericTitle(cleanTitle), let cleanCmd, !cleanCmd.isEmpty, cleanTitle != cleanCmd {
+        let hasWorkspace = workspaceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+
+        if !Self.isGenericTitle(cleanTitle),
+           !(hasWorkspace && Self.isLowSignalFollowUpTitle(cleanTitle)),
+           let cleanCmd, !cleanCmd.isEmpty, cleanTitle != cleanCmd {
             return cleanTitle
         }
         if let ws = workspaceName?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
@@ -454,6 +483,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var soundName: String
     public var approvalWaitSeconds: Double
     public var autoCollapseSeconds: Double
+    public var multiTaskRotateSeconds: Double
     public var showSystemNotifications: Bool
 
     public static let availableSounds: [String] = [
@@ -475,6 +505,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         soundName: "Glass",
         approvalWaitSeconds: 12.0,
         autoCollapseSeconds: 5.0,
+        multiTaskRotateSeconds: 5.0,
         showSystemNotifications: true
     )
 
@@ -493,6 +524,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         soundName: String = "Glass",
         approvalWaitSeconds: Double = 12.0,
         autoCollapseSeconds: Double = 5.0,
+        multiTaskRotateSeconds: Double = 5.0,
         showSystemNotifications: Bool = true
     ) {
         self.displayMode = displayMode
@@ -509,13 +541,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.soundName = soundName
         self.approvalWaitSeconds = approvalWaitSeconds
         self.autoCollapseSeconds = autoCollapseSeconds
+        self.multiTaskRotateSeconds = multiTaskRotateSeconds
         self.showSystemNotifications = showSystemNotifications
     }
 
     enum CodingKeys: String, CodingKey {
         case displayMode, screenPreference, fixedScreenId, fixedScreenName, menuBarWidthMode
         case notifyPending, notifyStalledTools, notifyCompleted, notifyError, notifyProgress
-        case playSound, soundName, approvalWaitSeconds, autoCollapseSeconds, showSystemNotifications
+        case playSound, soundName, approvalWaitSeconds, autoCollapseSeconds, multiTaskRotateSeconds, showSystemNotifications
     }
 
     public init(from decoder: Decoder) throws {
@@ -535,6 +568,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.soundName = try c.decodeIfPresent(String.self, forKey: .soundName) ?? d.soundName
         self.approvalWaitSeconds = try c.decodeIfPresent(Double.self, forKey: .approvalWaitSeconds) ?? d.approvalWaitSeconds
         self.autoCollapseSeconds = try c.decodeIfPresent(Double.self, forKey: .autoCollapseSeconds) ?? d.autoCollapseSeconds
+        self.multiTaskRotateSeconds = try c.decodeIfPresent(Double.self, forKey: .multiTaskRotateSeconds) ?? d.multiTaskRotateSeconds
         self.showSystemNotifications = try c.decodeIfPresent(Bool.self, forKey: .showSystemNotifications) ?? d.showSystemNotifications
     }
 }

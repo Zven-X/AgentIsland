@@ -318,6 +318,7 @@ struct AntigravityIslandCoreTests {
         #expect(decoded.fixedScreenId == nil)
         #expect(decoded.notifyStalledTools == false)
         #expect(decoded.notifyProgress == false)
+        #expect(decoded.multiTaskRotateSeconds == 5.0)
     }
 
     @Test("TranscriptParser does not falsely flag normal commands or long LLM thinking as waiting for approval")
@@ -487,5 +488,24 @@ struct AntigravityIslandCoreTests {
         #expect(hookResult.session.displaySessionName == "支付网关重构")
         #expect(hookResult.session.displayCurrentCommand == "补充集成测试")
         #expect(hookResult.session.compactTickerText == "支付网关重构 · 补充集成测试 · 思考中…")
+
+        // 4. Low-signal follow-up titles fall back to workspaceName instead of "再提交一个 commit"
+        let noisySession = SessionState(
+            id: "conv-noisy",
+            title: "再提交一个 commit",
+            currentCommand: "将更新提交一个 commit",
+            workspaceName: "unloq-agent-platform",
+            status: .completed
+        )
+        #expect(SessionState.isLowSignalFollowUpTitle("再提交一个 commit") == true)
+        #expect(noisySession.displaySessionName == "unloq-agent-platform")
+        #expect(noisySession.displayCurrentCommand == "将更新提交一个 commit")
+
+        // 5. ConversationService/GetConversation response parsing (annotations.title > state.summary)
+        let customTitleJSON = #"{"conversation":{"id":"c1","annotations":{"title":"IM 渠道双轨架构设计"},"state":{"summary":"Auto summary"}}}"#
+        #expect(JSONHelpers.extractConversationTitle(from: Data(customTitleJSON.utf8)) == "IM 渠道双轨架构设计")
+
+        let autoSummaryJSON = #"{"conversation":{"id":"c2","annotations":{"title":""},"state":{"summary":"AgentIsland Bug Fixes"}}}"#
+        #expect(JSONHelpers.extractConversationTitle(from: Data(autoSummaryJSON.utf8)) == "AgentIsland Bug Fixes")
     }
 }

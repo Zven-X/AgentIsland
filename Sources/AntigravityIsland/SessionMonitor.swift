@@ -65,10 +65,15 @@ final class SessionMonitor {
         sessions.filter { $0.unreadAlert || $0.status.isUrgent }.count
     }
 
+    /// All active or urgent sessions eligible for compact pill display & multi-task rotation.
+    var compactActiveSessions: [SessionState] {
+        sessions.filter { $0.status.isActive || $0.status.isUrgent }
+    }
+
     /// Top priority active/urgent session to represent in compact pill mode.
     /// Returns nil when no task is running, waiting, or in error so the island returns to standby.
     var primarySession: SessionState? {
-        sessions.first(where: { $0.status.isActive || $0.status.isUrgent })
+        compactActiveSessions.first
     }
 
     // MARK: - Lifecycle
@@ -472,8 +477,9 @@ final class SessionMonitor {
     private func merge(hook: SessionState, transcript: SessionState, now: Date = Date()) -> SessionState {
         // Hook is authoritative for realtime lifecycle state; transcript enriches title, reply preview, steps, focus.
         var result = hook
-        if (result.title == "Antigravity 会话" || result.title.hasSuffix("新会话")) &&
-            transcript.title != "Antigravity 会话" {
+        // transcript.jsonl starts at step 0, so its title is always the true initial conversation topic,
+        // whereas hook.title may come from a mid-conversation turn after dismissal/restart.
+        if transcript.title != "Antigravity 会话", !transcript.title.isEmpty {
             result.title = transcript.title
         }
         if result.sessionName == nil, let name = transcript.sessionName {

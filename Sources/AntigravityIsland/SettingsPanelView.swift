@@ -238,6 +238,23 @@ struct SettingsPanelView: View {
                             Slider(value: settingsBinding.autoCollapseSeconds, in: 3...12, step: 1)
                                 .controlSize(.mini)
                         }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("多任务轮播单条最长时长")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(IslandTheme.subtleText)
+                                Spacer()
+                                Text("\(Int(controller.settingsStore.settings.multiTaskRotateSeconds)) 秒")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.white)
+                            }
+                            Slider(value: settingsBinding.multiTaskRotateSeconds, in: 2...15, step: 1)
+                                .controlSize(.mini)
+                            Text("多个并行任务时，单条滚动完成后自动切换，最长不超过此时间。")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(IslandTheme.mutedText)
+                        }
                     }
 
                     // Section 4: Antigravity Lifecycle Hook Manager
