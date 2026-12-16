@@ -13,7 +13,7 @@ struct AntigravityIslandCoreTests {
         let startPayload: [String: Any] = [
             "conversationId": "conv-123",
             "hookEventName": "SessionStart",
-            "workspacePaths": ["/Users/zven/Projects/demo-app"],
+            "workspacePaths": ["/Users/dev/Projects/demo-app"],
             "modelName": "gemini-4-neon-high",
             "lastUserInput": "Refactor the auth middleware"
         ]
@@ -450,7 +450,7 @@ struct AntigravityIslandCoreTests {
             #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-14T06:00:00Z","content":"<USER_REQUEST>\n开发灵动岛应用\n</USER_REQUEST>"}"#,
             #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-14T06:00:05Z","content":"已完成初版"}"#,
             #"{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-14T06:10:00Z","content":"<USER_REQUEST>\n修复关闭按钮和滚动显示\n</USER_REQUEST>"}"#,
-            #"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-14T06:10:02Z","thinking":"Inspecting session dismissal logic and marquee layout.","tool_calls":[{"name":"read_file","args":{"Path":"\"/Users/zven/Projects/AgentIsland/Sources/SessionMonitor.swift\""}}]}"#
+            #"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-14T06:10:02Z","thinking":"Inspecting session dismissal logic and marquee layout.","tool_calls":[{"name":"read_file","args":{"Path":"\"/Users/dev/Projects/AgentIsland/Sources/SessionMonitor.swift\""}}]}"#
         ]
         let refNow = ISO8601DateFormatter().date(from: "2026-12-14T06:10:05Z")!
         let parsed = try #require(
@@ -481,7 +481,7 @@ struct AntigravityIslandCoreTests {
             "conversationId": "conv-hook-name",
             "hookEventName": "SessionStart",
             "conversationTitle": "支付网关重构",
-            "workspacePaths": ["/Users/zven/Projects/checkout-service"],
+            "workspacePaths": ["/Users/dev/Projects/checkout-service"],
             "lastUserInput": "补充集成测试"
         ]
         let hookResult = try #require(HookPayloadParser.apply(payload: hookPayload, to: nil, now: refNow))

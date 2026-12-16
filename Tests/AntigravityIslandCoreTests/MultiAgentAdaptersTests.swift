@@ -31,7 +31,7 @@ struct MultiAgentAdaptersTests {
         {
           "id": "legacy-conv-42",
           "title": "重构支付网关",
-          "workspacePath": "/Users/zven/Projects/payments",
+          "workspacePath": "/Users/dev/Projects/payments",
           "workspaceName": "payments",
           "modelName": "Gemini 4 Neon High",
           "status": "running",
@@ -94,8 +94,8 @@ struct MultiAgentAdaptersTests {
     func claudeCodeTranscriptParsing() throws {
         let lines = [
             #"{"type":"summary","summary":"Auth Middleware Hardening","sessionId":"cc-sess-01"}"#,
-            #"{"type":"user","sessionId":"cc-sess-01","cwd":"/Users/zven/Projects/api-gateway","timestamp":"2026-12-16T08:00:00Z","message":{"role":"user","content":"Audit JWT verification and add tests"}}"#,
-            #"{"type":"assistant","sessionId":"cc-sess-01","timestamp":"2026-12-16T08:00:05Z","message":{"id":"msg_1","model":"claude-sonnet-4-5","stop_reason":"tool_use","usage":{"input_tokens":1200,"output_tokens":350,"cache_read_input_tokens":400,"cache_creation_input_tokens":100},"content":[{"type":"thinking","thinking":"Checking JWT signing algorithm constraints"},{"type":"tool_use","id":"tu_edit","name":"Edit","input":{"file_path":"/Users/zven/Projects/api-gateway/src/jwt.ts"}}]}}"#,
+            #"{"type":"user","sessionId":"cc-sess-01","cwd":"/Users/dev/Projects/api-gateway","timestamp":"2026-12-16T08:00:00Z","message":{"role":"user","content":"Audit JWT verification and add tests"}}"#,
+            #"{"type":"assistant","sessionId":"cc-sess-01","timestamp":"2026-12-16T08:00:05Z","message":{"id":"msg_1","model":"claude-sonnet-4-5","stop_reason":"tool_use","usage":{"input_tokens":1200,"output_tokens":350,"cache_read_input_tokens":400,"cache_creation_input_tokens":100},"content":[{"type":"thinking","thinking":"Checking JWT signing algorithm constraints"},{"type":"tool_use","id":"tu_edit","name":"Edit","input":{"file_path":"/Users/dev/Projects/api-gateway/src/jwt.ts"}}]}}"#,
             #"{"type":"user","sessionId":"cc-sess-01","timestamp":"2026-12-16T08:00:08Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_edit","content":"Updated jwt.ts"}]}}"#,
             #"{"type":"assistant","sessionId":"cc-sess-01","timestamp":"2026-12-16T08:00:12Z","message":{"id":"msg_2","model":"claude-sonnet-4-5","stop_reason":"tool_use","usage":{"input_tokens":800,"output_tokens":150},"content":[{"type":"tool_use","id":"tu_bash","name":"Bash","input":{"command":"npm test"}}]}}"#,
             #"{"type":"user","sessionId":"cc-sess-01","timestamp":"2026-12-16T08:00:16Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_bash","content":"All 14 tests passed"}]}}"#,
@@ -109,7 +109,7 @@ struct MultiAgentAdaptersTests {
             adapter.parse(
                 data: Data(lines.joined(separator: "\n").utf8),
                 sessionId: "",
-                sourcePath: "/Users/zven/.claude/projects/api-gateway/cc-sess-01.jsonl",
+                sourcePath: "/Users/dev/.claude/projects/api-gateway/cc-sess-01.jsonl",
                 fileModifiedAt: fileModifiedAt,
                 options: .init(),
                 now: now
@@ -188,8 +188,8 @@ struct MultiAgentAdaptersTests {
         let preBash: [String: Any] = [
             "session_id": "cc-hook-1",
             "hook_event_name": "PreToolUse",
-            "transcript_path": "/Users/zven/.claude/projects/app/cc-hook-1.jsonl",
-            "cwd": "/Users/zven/Projects/app",
+            "transcript_path": "/Users/dev/.claude/projects/app/cc-hook-1.jsonl",
+            "cwd": "/Users/dev/Projects/app",
             "tool_name": "Bash",
             "tool_use_id": "tu_1",
             "tool_input": ["command": "swift test"]
@@ -226,7 +226,7 @@ struct MultiAgentAdaptersTests {
         let stop: [String: Any] = [
             "session_id": "cc-hook-1",
             "hook_event_name": "Stop",
-            "transcript_path": "/Users/zven/.claude/projects/app/cc-hook-1.jsonl"
+            "transcript_path": "/Users/dev/.claude/projects/app/cc-hook-1.jsonl"
         ]
         let r4 = try #require(HookPayloadParser.apply(payload: stop, to: r3.session, now: t0.addingTimeInterval(10)))
         #expect(r4.session.agentKind == .claudeCode)
@@ -258,7 +258,7 @@ struct MultiAgentAdaptersTests {
         try FileManager.default.createDirectory(at: oldDayDir, withIntermediateDirectories: true)
 
         let recentLines = [
-            #"{"timestamp":"2026-12-16T08:18:00Z","type":"session_meta","payload":{"id":"cdx-thread-77","cwd":"/Users/zven/Projects/indexer"}}"#,
+            #"{"timestamp":"2026-12-16T08:18:00Z","type":"session_meta","payload":{"id":"cdx-thread-77","cwd":"/Users/dev/Projects/indexer"}}"#,
             #"{"timestamp":"2026-12-16T08:18:01Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}"#,
             #"{"timestamp":"2026-12-16T08:18:02Z","type":"event_msg","payload":{"type":"user_message","message":"Optimize vector search batching"}}"#,
             #"{"timestamp":"2026-12-16T08:18:03Z","type":"event_msg","payload":{"type":"token_count","info":null}}"#,
@@ -331,7 +331,7 @@ struct MultiAgentAdaptersTests {
             "type": "agent-turn-complete",
             "thread-id": "th-8899",
             "turn-id": "turn-4",
-            "cwd": "/Users/zven/Projects/cli-tool",
+            "cwd": "/Users/dev/Projects/cli-tool",
             "input-messages": ["Add dry-run flag"],
             "last-assistant-message": "Added --dry-run and updated CLI help."
         ]
@@ -357,7 +357,7 @@ struct MultiAgentAdaptersTests {
         let jsonObjectFixture = """
         {
           "sessionId": "gem-json-1",
-          "cwd": "/Users/zven/Projects/web-console",
+          "cwd": "/Users/dev/Projects/web-console",
           "startTime": "2026-12-16T08:20:00Z",
           "lastUpdated": "2026-12-16T08:24:50Z",
           "messages": [
@@ -395,7 +395,7 @@ struct MultiAgentAdaptersTests {
             adapter.parse(
                 data: Data(jsonObjectFixture.utf8),
                 sessionId: "",
-                sourcePath: "/Users/zven/.gemini/tmp/abcdef1234567890abcdef1234567890/chats/session-1.json",
+                sourcePath: "/Users/dev/.gemini/tmp/abcdef1234567890abcdef1234567890/chats/session-1.json",
                 fileModifiedAt: now,
                 options: .init(),
                 now: now
@@ -425,7 +425,7 @@ struct MultiAgentAdaptersTests {
             adapter.parse(
                 data: Data(jsonlMissingCwd.utf8),
                 sessionId: "",
-                sourcePath: "/Users/zven/.gemini/tmp/0123456789abcdef0123456789abcdef/chats/session-2.jsonl",
+                sourcePath: "/Users/dev/.gemini/tmp/0123456789abcdef0123456789abcdef/chats/session-2.jsonl",
                 fileModifiedAt: now,
                 options: .init(),
                 now: now
@@ -444,7 +444,7 @@ struct MultiAgentAdaptersTests {
             adapter.parse(
                 data: Data(jsonlMissingCwd.utf8),
                 sessionId: "",
-                sourcePath: "/Users/zven/.gemini/tmp/billing-service/chats/session-2.jsonl",
+                sourcePath: "/Users/dev/.gemini/tmp/billing-service/chats/session-2.jsonl",
                 fileModifiedAt: now,
                 options: .init(),
                 now: now
@@ -478,8 +478,8 @@ struct MultiAgentAdaptersTests {
         let start: [String: Any] = [
             "session_id": "gem-hook-7",
             "hook_event_name": "SessionStart",
-            "transcript_path": "/Users/zven/.gemini/tmp/proj/chats/session-7.json",
-            "cwd": "/Users/zven/Projects/proj"
+            "transcript_path": "/Users/dev/.gemini/tmp/proj/chats/session-7.json",
+            "cwd": "/Users/dev/Projects/proj"
         ]
         let r1 = try #require(HookPayloadParser.apply(payload: start, to: nil, now: t0))
         #expect(r1.session.agentKind == .geminiCLI)
@@ -554,7 +554,7 @@ struct MultiAgentAdaptersTests {
             id: "agy-1",
             title: "Build Multi-Agent Island",
             thinkingSummary: "Checking reconciler edge cases",
-            workspacePath: "/Users/zven/Projects/AgentIsland",
+            workspacePath: "/Users/dev/Projects/AgentIsland",
             workspaceName: "AgentIsland",
             modelName: "Gemini 4",
             status: .running,
