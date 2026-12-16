@@ -52,6 +52,42 @@ enum IslandTheme {
         case .progress: return "arrow.trianglehead.2.clockwise.rotate.90"
         }
     }
+
+    static func color(for agent: AgentKind) -> Color {
+        let rgb = agent.accentRGB
+        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
+    }
+
+    static func iconName(for agent: AgentKind) -> String {
+        agent.defaultSymbolName
+    }
+}
+
+struct AgentBadgeView: View {
+    let agent: AgentKind
+    var showFullName: Bool = false
+
+    private var accent: Color {
+        IslandTheme.color(for: agent)
+    }
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: IslandTheme.iconName(for: agent))
+                .font(.system(size: 8.5, weight: .semibold))
+            Text(showFullName ? "\(agent.shortBadge) · \(agent.displayName)" : agent.shortBadge)
+                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .lineLimit(1)
+        }
+        .foregroundStyle(accent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(accent.opacity(0.15), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(accent.opacity(0.28), lineWidth: 0.5)
+        )
+    }
 }
 
 struct PulsingStatusOrb: View {

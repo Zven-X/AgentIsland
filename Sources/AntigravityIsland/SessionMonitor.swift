@@ -12,17 +12,28 @@ final class SessionMonitor {
     var hookActionMessage: String?
     var lastRefreshAt: Date = Date()
     var tickCounter: Int = 0
+    var providerDiagnostics: [ProviderDiagnostics] = []
 
     let settingsStore: SettingsStore
+
+    private let scanner = SessionScannerActor()
 
     private var hookSessionsById: [String: SessionState] = [:]
     private var transcriptSessionsById: [String: SessionState] = [:]
     private var demoSessionsById: [String: SessionState] = [:]
     private var dismissedWatermarks: [String: Date] = [:]
-    private var seenAlertFingerprints: Set<String> = []
+    private var seenFingerprints: [String] = []
     private var previousSnapshotById: [String: SessionState] = [:]
-    private var transcriptFileCache: [String: (mtime: Date, size: UInt64, session: SessionState)] = [:]
     private var hasCompletedInitialLoad = false
+
+    // Single-flight scan coordinator state (prevents overlapping/out-of-order updates)
+    private var isScanning = false
+    private var pendingRescan = false
+    private var pendingIncludeTranscripts = false
+    private var pendingSuppressAlerts = true
+    private var scanGeneration: UInt64 = 0
+    private var latestAppliedGeneration: UInt64 = 0
+    private var scanTask: Task<Void, Never>?
 
     private static let dismissedDefaultsKey = "com.antigravity.island.dismissedWatermarks"
 
@@ -79,10 +90,8 @@ final class SessionMonitor {
     // MARK: - Lifecycle
 
     func start() {
-        reloadHookSessions(suppressAlerts: true)
-        scanTranscripts(suppressAlerts: true)
-        rebuildMergedSessions(suppressAlerts: true)
-        hasCompletedInitialLoad = true
+        // Initial scan executes completely off @MainActor and suppresses historical alert spam.
+        requestScan(includeTranscripts: true, suppressAlerts: true)
 
         setupUnixSocketListener()
         setupDirectoryWatcher()
@@ -91,9 +100,7 @@ final class SessionMonitor {
         transcriptTimer?.invalidate()
         transcriptTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.scanTranscripts(suppressAlerts: false)
-                self?.reloadHookSessions(suppressAlerts: false)
-                self?.rebuildMergedSessions(suppressAlerts: false)
+                self?.requestScan(includeTranscripts: true, suppressAlerts: false)
             }
         }
 
@@ -107,9 +114,15 @@ final class SessionMonitor {
 
     func stop() {
         transcriptTimer?.invalidate()
+        transcriptTimer = nil
         heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
+        scanTask?.cancel()
+        scanTask = nil
         toastDismissTask?.cancel()
+        toastDismissTask = nil
         demoTask?.cancel()
+        demoTask = nil
 
         if let observer = distributedObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
@@ -214,93 +227,106 @@ final class SessionMonitor {
     }
 
     private func handleInstantHookWakeup() {
-        reloadHookSessions(suppressAlerts: !hasCompletedInitialLoad)
-        rebuildMergedSessions(suppressAlerts: !hasCompletedInitialLoad)
+        requestScan(includeTranscripts: false, suppressAlerts: !hasCompletedInitialLoad)
     }
 
-    // MARK: - Loading & Scanning
+    // MARK: - Single-Flight Background Scanning
 
-    private func reloadHookSessions(suppressAlerts: Bool) {
-        let loaded = SessionFileStore.loadAllSessions(maxAge: 12 * 3600)
-        var nextMap: [String: SessionState] = [:]
-        for session in loaded {
-            nextMap[session.id] = session
+    func triggerImmediateScan() {
+        requestScan(includeTranscripts: true, suppressAlerts: !hasCompletedInitialLoad)
+    }
+
+    private func requestScan(includeTranscripts: Bool, suppressAlerts: Bool) {
+        if isScanning {
+            pendingRescan = true
+            pendingIncludeTranscripts = pendingIncludeTranscripts || includeTranscripts
+            pendingSuppressAlerts = pendingSuppressAlerts && suppressAlerts
+            return
         }
-        self.hookSessionsById = nextMap
-    }
 
-    private func scanTranscripts(suppressAlerts: Bool) {
-        let fm = FileManager.default
-        let now = Date()
-        let maxAge: TimeInterval = 8 * 3600
-        let options = TranscriptParser.ParseOptions(
+        isScanning = true
+        scanGeneration &+= 1
+        let generation = scanGeneration
+        let enabledAgents = settingsStore.settings.enabledAgents
+        let parseOptions = TranscriptParser.ParseOptions(
             recentActivityWindow: 45,
             approvalWaitSeconds: settingsStore.settings.approvalWaitSeconds,
             notifyStalledTools: settingsStore.settings.notifyStalledTools
         )
+        let effectiveSuppress = suppressAlerts || !hasCompletedInitialLoad
 
-        var discovered: [String: SessionState] = [:]
-
-        for brainDir in SharedPaths.brainDirectories {
-            guard fm.fileExists(atPath: brainDir.path),
-                  let subdirs = try? fm.contentsOfDirectory(
-                      at: brainDir,
-                      includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-                      options: [.skipsHiddenFiles]
-                  ) else {
-                continue
-            }
-
-            for convDir in subdirs {
-                let transcriptURL = convDir
-                    .appendingPathComponent(".system_generated", isDirectory: true)
-                    .appendingPathComponent("logs", isDirectory: true)
-                    .appendingPathComponent("transcript.jsonl")
-
-                guard let attrs = try? fm.attributesOfItem(atPath: transcriptURL.path),
-                      let mtime = attrs[.modificationDate] as? Date,
-                      now.timeIntervalSince(mtime) <= maxAge else {
-                    continue
+        scanTask = Task { [weak self, scanner] in
+            if includeTranscripts {
+                let result = await scanner.scanAll(
+                    enabledAgents: enabledAgents,
+                    parseOptions: parseOptions,
+                    hookMaxAge: 12 * 3600,
+                    transcriptMaxAge: 8 * 3600,
+                    now: Date()
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self?.completeScan(
+                        generation: generation,
+                        hookSessions: result.hookSessions,
+                        transcriptSessions: result.transcriptSessions,
+                        diagnostics: result.diagnostics,
+                        suppressAlerts: effectiveSuppress
+                    )
                 }
-
-                let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-                let convId = convDir.lastPathComponent
-                let cacheKey = transcriptURL.path
-
-                if let cached = transcriptFileCache[cacheKey],
-                   cached.mtime == mtime,
-                   cached.size == size {
-                    // Re-evaluate time-based status if it was running/in-flight
-                    var reused = cached.session
-                    let elapsed = now.timeIntervalSince(reused.updatedAt)
-                    let needsApprovalRecheck = (reused.activeToolLikelyNeedsApproval || options.notifyStalledTools)
-                        && elapsed >= reused.effectiveApprovalWaitSeconds(baseThreshold: options.approvalWaitSeconds)
-                    if reused.status == .running && (elapsed > options.recentActivityWindow || needsApprovalRecheck) {
-                        if let reparsed = TranscriptParser.parse(
-                            transcriptURL: transcriptURL,
-                            conversationId: convId,
-                            options: options,
-                            now: now
-                        ) {
-                            reused = reparsed
-                            transcriptFileCache[cacheKey] = (mtime, size, reparsed)
-                        }
-                    }
-                    discovered[convId] = reused
-                } else if let parsed = TranscriptParser.parse(
-                    transcriptURL: transcriptURL,
-                    conversationId: convId,
-                    options: options,
-                    now: now
-                ) {
-                    transcriptFileCache[cacheKey] = (mtime, size, parsed)
-                    discovered[convId] = parsed
+            } else {
+                let hookSessions = await scanner.loadHookSessionsOnly(
+                    maxAge: 12 * 3600,
+                    now: Date()
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self?.completeScan(
+                        generation: generation,
+                        hookSessions: hookSessions,
+                        transcriptSessions: nil,
+                        diagnostics: nil,
+                        suppressAlerts: effectiveSuppress
+                    )
                 }
             }
         }
-
-        self.transcriptSessionsById = discovered
     }
+
+    private func completeScan(
+        generation: UInt64,
+        hookSessions: [String: SessionState],
+        transcriptSessions: [String: SessionState]?,
+        diagnostics: [ProviderDiagnostics]?,
+        suppressAlerts: Bool
+    ) {
+        if generation > latestAppliedGeneration {
+            latestAppliedGeneration = generation
+            hookSessionsById = hookSessions
+            if let transcriptSessions {
+                transcriptSessionsById = transcriptSessions
+            }
+            if let diagnostics {
+                providerDiagnostics = diagnostics
+            }
+            reconcileAndPublish(suppressAlerts: suppressAlerts)
+            if transcriptSessions != nil {
+                hasCompletedInitialLoad = true
+            }
+        }
+
+        isScanning = false
+        if pendingRescan {
+            let nextInclude = pendingIncludeTranscripts
+            let nextSuppress = pendingSuppressAlerts
+            pendingRescan = false
+            pendingIncludeTranscripts = false
+            pendingSuppressAlerts = true
+            requestScan(includeTranscripts: nextInclude, suppressAlerts: nextSuppress)
+        }
+    }
+
+    // MARK: - Heartbeat & Reconciliation
 
     private func tickHeartbeat() {
         tickCounter &+= 1
@@ -335,10 +361,11 @@ final class SessionMonitor {
                 let fp = "pending:wait:\(s.id):\(s.activeToolId ?? toolName):\(Int(toolStarted.timeIntervalSince1970))"
                 s.lastAlertFingerprint = fp
                 sessions[idx] = s
+                previousSnapshotById[s.id] = s
                 mutated = true
 
-                if settingsStore.settings.notifyPending, !seenAlertFingerprints.contains(fp) {
-                    seenAlertFingerprints.insert(fp)
+                if settingsStore.settings.notifyPending, !seenFingerprints.contains(fp) {
+                    recordFingerprint(fp)
                     let alert = IslandAlert(
                         sessionId: s.id,
                         sessionTitle: s.displaySessionName,
@@ -346,7 +373,8 @@ final class SessionMonitor {
                         kind: .pendingAction,
                         headline: "待审批 · \(toolName)",
                         detail: detail,
-                        timestamp: now
+                        timestamp: now,
+                        agentKind: s.agentKind
                     )
                     dispatchAlert(alert)
                 }
@@ -355,6 +383,7 @@ final class SessionMonitor {
 
         if mutated {
             sortSessionsInPlace()
+            onSessionsChanged?()
         }
     }
 
@@ -363,104 +392,49 @@ final class SessionMonitor {
         "invoke_subagent", "send_message", "schedule"
     ]
 
-    /// Fallback timeout when a Stop hook was missed (e.g. user canceled/closed conversation).
-    private static let staleRunningTimeout: TimeInterval = 180
+    private func recordFingerprint(_ fp: String) {
+        if !seenFingerprints.contains(fp) {
+            seenFingerprints.append(fp)
+            if seenFingerprints.count > SessionReconciler.maxFingerprintCount {
+                seenFingerprints.removeFirst(seenFingerprints.count - SessionReconciler.maxFingerprintCount)
+            }
+        }
+    }
 
-    // MARK: - Merging & Change Detection
-
-    private func rebuildMergedSessions(suppressAlerts: Bool) {
+    private func reconcileAndPublish(suppressAlerts: Bool) {
         let now = Date()
-        let allIds = Set(hookSessionsById.keys)
-            .union(transcriptSessionsById.keys)
-            .union(demoSessionsById.keys)
+        let input = ReconcileInput(
+            hookSessions: hookSessionsById,
+            transcriptSessions: transcriptSessionsById,
+            demoSessions: demoSessionsById,
+            dismissedWatermarks: dismissedWatermarks,
+            previousSnapshots: previousSnapshotById,
+            seenFingerprints: seenFingerprints,
+            settings: settingsStore.settings,
+            suppressAlerts: suppressAlerts,
+            now: now
+        )
+        let output = SessionReconciler.reconcile(input: input)
 
-        var mergedList: [SessionState] = []
-        var watermarksChanged = false
-
-        for id in allIds {
-            if let watermark = dismissedWatermarks[id] {
-                // Re-show only if genuinely updated after dismissal (new activity!)
-                let latestUpdate = max(
-                    hookSessionsById[id]?.updatedAt ?? .distantPast,
-                    max(transcriptSessionsById[id]?.updatedAt ?? .distantPast, demoSessionsById[id]?.updatedAt ?? .distantPast)
-                )
-                if latestUpdate <= watermark {
-                    continue
-                }
-                dismissedWatermarks.removeValue(forKey: id)
-                watermarksChanged = true
-            }
-
-            var merged: SessionState
-            if let demo = demoSessionsById[id] {
-                merged = demo
-            } else if let hook = hookSessionsById[id], let transcript = transcriptSessionsById[id] {
-                merged = merge(hook: hook, transcript: transcript, now: now)
-            } else if let hook = hookSessionsById[id] {
-                merged = hook
-            } else if let transcript = transcriptSessionsById[id] {
-                merged = transcript
-            } else {
-                continue
-            }
-
-            // Expire zombie `.running` hook sessions if Stop hook was missed (e.g. user canceled or closed chat)
-            if merged.source != .demo,
-               merged.status == .running,
-               now.timeIntervalSince(merged.updatedAt) > Self.staleRunningTimeout {
-                merged.status = merged.lastReplyPreview != nil ? .completed : .idle
-                merged.activeToolName = nil
-                merged.activeToolId = nil
-                merged.activeToolSummary = nil
-                merged.activeToolStartedAt = nil
-                merged.activeToolLikelyNeedsApproval = false
-                merged.activeToolExpectedRunSeconds = nil
-                merged.pendingAction = nil
-            }
-
-            mergedList.append(merged)
-        }
-
-        // Preserve user-cleared unreadAlert flags when nothing changed
-        for idx in mergedList.indices {
-            let id = mergedList[idx].id
-            if let prev = previousSnapshotById[id] {
-                if mergedList[idx].updatedAt == prev.updatedAt && mergedList[idx].status == prev.status {
-                    mergedList[idx].unreadAlert = prev.unreadAlert
-                }
-            }
-        }
-
-        // Detect state transitions and emit alerts
-        if !suppressAlerts {
-            for current in mergedList {
-                detectAndEmitAlert(previous: previousSnapshotById[current.id], current: current)
-            }
-        } else {
-            // Seed seen fingerprints on initial boot so we don't spam historical sessions
-            for current in mergedList {
-                if let fp = current.lastAlertFingerprint {
-                    seenAlertFingerprints.insert(fp)
-                }
-            }
+        seenFingerprints = output.updatedFingerprints
+        if output.watermarksChanged {
+            dismissedWatermarks = output.remainingDismissedWatermarks
+            saveDismissedWatermarks()
         }
 
         let previousPrimaryId = primarySession?.id
         let previousCount = sessions.count
+        let previousUrgentCount = urgentSessions.count
+        let previousRunningCount = runningSessions.count
 
-        if watermarksChanged {
-            saveDismissedWatermarks()
+        self.sessions = output.sessions
+        self.lastRefreshAt = now
+
+        for alert in output.emittedAlerts {
+            dispatchAlert(alert)
         }
 
-        self.sessions = mergedList
-        sortSessionsInPlace()
-        self.lastRefreshAt = Date()
-
-        if primarySession?.id != previousPrimaryId || sessions.count != previousCount {
-            onSessionsChanged?()
-        }
-
-        // Auto-dismiss pending-action toast if the underlying session is no longer waiting/needsApproval
+        // Auto-dismiss pending-action toast if the underlying session is no longer urgent
         if let toast = activeToast, toast.kind == .pendingAction,
            let updated = self.sessions.first(where: { $0.id == toast.sessionId }),
            !updated.status.isUrgent {
@@ -472,93 +446,13 @@ final class SessionMonitor {
             nextPrev[s.id] = s
         }
         self.previousSnapshotById = nextPrev
-    }
 
-    private func merge(hook: SessionState, transcript: SessionState, now: Date = Date()) -> SessionState {
-        // Hook is authoritative for realtime lifecycle state; transcript enriches title, reply preview, steps, focus.
-        var result = hook
-        // transcript.jsonl starts at step 0, so its title is always the true initial conversation topic,
-        // whereas hook.title may come from a mid-conversation turn after dismissal/restart.
-        if transcript.title != "Antigravity 会话", !transcript.title.isEmpty {
-            result.title = transcript.title
+        if primarySession?.id != previousPrimaryId
+            || sessions.count != previousCount
+            || urgentSessions.count != previousUrgentCount
+            || runningSessions.count != previousRunningCount {
+            onSessionsChanged?()
         }
-        if result.sessionName == nil, let name = transcript.sessionName {
-            result.sessionName = name
-        }
-        if result.currentCommand == nil || (transcript.updatedAt >= hook.updatedAt && transcript.currentCommand != nil) {
-            result.currentCommand = transcript.currentCommand
-        }
-        if result.thinkingSummary == nil || (transcript.updatedAt >= hook.updatedAt && transcript.thinkingSummary != nil) {
-            result.thinkingSummary = transcript.thinkingSummary
-        }
-        if result.lastReplyPreview == nil || (transcript.updatedAt >= hook.updatedAt && transcript.lastReplyPreview != nil) {
-            result.lastReplyPreview = transcript.lastReplyPreview
-        }
-        if result.modelName == nil {
-            result.modelName = transcript.modelName
-        }
-        if result.workspacePath == nil {
-            result.workspacePath = transcript.workspacePath
-            result.workspaceName = transcript.workspaceName
-        }
-        if !transcript.steps.isEmpty && (result.steps.isEmpty || transcript.updatedAt > hook.updatedAt) {
-            result.steps = transcript.steps
-        }
-        if transcript.focus != nil && (result.focus == nil || transcript.updatedAt > hook.updatedAt) {
-            result.focus = transcript.focus
-        }
-        if result.transcriptPath == nil {
-            result.transcriptPath = transcript.transcriptPath
-        }
-        // Promote in-flight pending/approval states detected from transcript.jsonl (since PreToolUse is not hooked).
-        // Never let a stale transcript resurrect an already-finished tool after PostToolUse / PostInvocation!
-        let hookJustFinishedTool = (hook.lastHookEvent == "PostToolUse" || hook.lastHookEvent == "PostInvocation")
-        let transcriptIsFreshForInFlight = hookJustFinishedTool
-            ? (transcript.updatedAt > hook.updatedAt.addingTimeInterval(1.0))
-            : (transcript.updatedAt >= hook.updatedAt.addingTimeInterval(-1.0))
-
-        if (transcript.status == .waitingForInput || transcript.status == .needsApproval),
-           hook.status == .running,
-           transcriptIsFreshForInFlight {
-            result.status = transcript.status
-            result.pendingAction = transcript.pendingAction
-            result.activeToolName = transcript.activeToolName
-            result.activeToolSummary = transcript.activeToolSummary
-            result.activeToolStartedAt = transcript.activeToolStartedAt
-            result.activeToolLikelyNeedsApproval = transcript.activeToolLikelyNeedsApproval
-            result.activeToolExpectedRunSeconds = transcript.activeToolExpectedRunSeconds
-            result.unreadAlert = true
-            result.updatedAt = max(hook.updatedAt, transcript.updatedAt)
-        } else if transcript.status == .running,
-                  hook.status == .running,
-                  result.activeToolName == nil,
-                  transcript.activeToolName != nil,
-                  transcriptIsFreshForInFlight {
-            result.activeToolName = transcript.activeToolName
-            result.activeToolSummary = transcript.activeToolSummary
-            result.activeToolStartedAt = transcript.activeToolStartedAt
-            result.activeToolLikelyNeedsApproval = transcript.activeToolLikelyNeedsApproval
-            result.activeToolExpectedRunSeconds = transcript.activeToolExpectedRunSeconds
-        } else if hook.status == .running,
-                  (transcript.status == .completed || transcript.status == .idle),
-                  now.timeIntervalSince(max(hook.updatedAt, transcript.updatedAt)) >= (transcript.status == .completed ? 5 : 120),
-                  transcript.updatedAt >= hook.updatedAt.addingTimeInterval(-2) {
-            // Transcript already settled (completed reply or prolonged inactivity) while Stop hook was missed
-            result.status = transcript.status
-            result.activeToolName = nil
-            result.activeToolId = nil
-            result.activeToolSummary = nil
-            result.activeToolStartedAt = nil
-            result.activeToolLikelyNeedsApproval = false
-            result.activeToolExpectedRunSeconds = nil
-            result.pendingAction = nil
-            result.updatedAt = max(hook.updatedAt, transcript.updatedAt)
-        } else if transcript.updatedAt.timeIntervalSince(hook.updatedAt) > 10 {
-            result.status = transcript.status
-            result.pendingAction = transcript.pendingAction ?? result.pendingAction
-            result.updatedAt = transcript.updatedAt
-        }
-        return result
     }
 
     private func sortSessionsInPlace() {
@@ -566,126 +460,10 @@ final class SessionMonitor {
             if lhs.status.sortPriority != rhs.status.sortPriority {
                 return lhs.status.sortPriority < rhs.status.sortPriority
             }
-            return lhs.updatedAt > rhs.updatedAt
-        }
-    }
-
-    private func detectAndEmitAlert(previous: SessionState?, current: SessionState) {
-        let cfg = settingsStore.settings
-
-        // 1. Check explicit fingerprint from hook first
-        if let fp = current.lastAlertFingerprint, !seenAlertFingerprints.contains(fp) {
-            seenAlertFingerprints.insert(fp)
-
-            if fp.hasPrefix("pending:") && cfg.notifyPending {
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .pendingAction,
-                    headline: current.pendingAction?.title ?? "待处理事项",
-                    detail: current.pendingAction?.detail ?? current.liveSubtitle
-                )
-                dispatchAlert(alert)
-                return
+            if lhs.updatedAt != rhs.updatedAt {
+                return lhs.updatedAt > rhs.updatedAt
             }
-            if fp.hasPrefix("error:") && cfg.notifyError {
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .error,
-                    headline: "会话执行异常",
-                    detail: current.lastError ?? current.liveSubtitle
-                )
-                dispatchAlert(alert)
-                return
-            }
-            if fp.hasPrefix("completed:") && cfg.notifyCompleted {
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .completed,
-                    headline: "任务已完成",
-                    detail: current.lastReplyPreview ?? current.focus ?? "有新回复等待查看"
-                )
-                dispatchAlert(alert)
-                return
-            }
-            if fp.hasPrefix("progress:") && cfg.notifyProgress {
-                let detail = current.focus ?? current.currentInProgressStep?.title ?? "阶段进展已更新"
-                let headline: String
-                if !current.steps.isEmpty {
-                    headline = "进展更新 (\(current.displayStepNumber)/\(current.steps.count))"
-                } else {
-                    headline = "进展更新"
-                }
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .progress,
-                    headline: headline,
-                    detail: detail
-                )
-                dispatchAlert(alert)
-                return
-            }
-        }
-
-        // 2. Fallback transition detection (e.g. transcript-only mode)
-        guard let previous else { return }
-
-        if current.status != previous.status {
-            if (current.status == .waitingForInput || current.status == .needsApproval) && cfg.notifyPending {
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .pendingAction,
-                    headline: current.pendingAction?.title ?? "待处理事项",
-                    detail: current.pendingAction?.detail ?? current.liveSubtitle
-                )
-                dispatchAlert(alert)
-            } else if current.status == .completed && previous.status == .running && cfg.notifyCompleted && Date().timeIntervalSince(current.updatedAt) <= 60 {
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .completed,
-                    headline: "任务已完成",
-                    detail: current.lastReplyPreview ?? current.focus ?? "回合已结束，可查看回复"
-                )
-                dispatchAlert(alert)
-            } else if current.status == .error && cfg.notifyError {
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .error,
-                    headline: "执行出错",
-                    detail: current.lastError ?? "会话中断，请检查详情"
-                )
-                dispatchAlert(alert)
-            }
-        } else if cfg.notifyProgress && current.status == .running {
-            let focusChanged = current.focus != previous.focus && current.focus != nil
-            let stepsAdvanced = current.displayStepNumber != previous.displayStepNumber
-                || current.completedStepsCount != previous.completedStepsCount
-            if focusChanged || stepsAdvanced {
-                let alert = IslandAlert(
-                    sessionId: current.id,
-                    sessionTitle: current.displaySessionName,
-                    workspaceName: current.workspaceName,
-                    kind: .progress,
-                    headline: stepsAdvanced && !current.steps.isEmpty
-                        ? "步骤推进 (\(current.displayStepNumber)/\(current.steps.count))"
-                        : "进展更新",
-                    detail: current.focus ?? current.currentInProgressStep?.title ?? "状态已更新"
-                )
-                dispatchAlert(alert)
-            }
+            return lhs.id < rhs.id
         }
     }
 
@@ -735,7 +513,10 @@ final class SessionMonitor {
         if var hook = hookSessionsById[sessionId] {
             hook.unreadAlert = false
             hookSessionsById[sessionId] = hook
-            try? SessionFileStore.saveSession(hook)
+            let hookSnapshot = hook
+            Task { [scanner] in
+                await scanner.saveHookSession(hookSnapshot)
+            }
         }
         if var demo = demoSessionsById[sessionId] {
             demo.unreadAlert = false
@@ -764,12 +545,15 @@ final class SessionMonitor {
         demoSessionsById.removeValue(forKey: sessionId)
         if existing == nil || existing?.status == .completed || existing?.status == .idle {
             hookSessionsById.removeValue(forKey: sessionId)
-            SessionFileStore.removeSessionFile(id: sessionId)
+            Task { [scanner] in
+                await scanner.removeHookSessionFile(id: sessionId)
+            }
         }
         if activeToast?.sessionId == sessionId {
             dismissToast()
         }
         sessions.removeAll { $0.id == sessionId }
+        previousSnapshotById.removeValue(forKey: sessionId)
         onSessionsChanged?()
     }
 
@@ -793,9 +577,15 @@ final class SessionMonitor {
             dismissedWatermarks[s.id] = watermark
             demoSessionsById.removeValue(forKey: s.id)
             hookSessionsById.removeValue(forKey: s.id)
-            SessionFileStore.removeSessionFile(id: s.id)
+            previousSnapshotById.removeValue(forKey: s.id)
         }
         saveDismissedWatermarks()
+
+        Task { [scanner] in
+            for id in clearedIds {
+                await scanner.removeHookSessionFile(id: id)
+            }
+        }
 
         if let toast = activeToast, clearedIds.contains(toast.sessionId) {
             dismissToast()
@@ -856,21 +646,30 @@ final class SessionMonitor {
         }
     }
 
-    // MARK: - Interactive Demo Simulation
+    // MARK: - Multi-Agent Interactive Demo Simulation
 
     func runDemoSimulation() {
         demoTask?.cancel()
-        let demoId = "demo-session-preview"
-        dismissedWatermarks.removeValue(forKey: demoId)
+
+        let demoAgyId = "demo-antigravity-preview"
+        let demoClaudeId = "demo-claude-preview"
+        let demoCodexId = "demo-codex-preview"
+        let demoIds = [demoAgyId, demoClaudeId, demoCodexId]
+
+        for id in demoIds {
+            dismissedWatermarks.removeValue(forKey: id)
+            demoSessionsById.removeValue(forKey: id)
+        }
         saveDismissedWatermarks()
 
         demoTask = Task { [weak self] in
             guard let self else { return }
-            let now = Date()
+            let t1 = Date()
+            let stamp = Int(t1.timeIntervalSince1970)
 
-            // Stage 1: Running with steps
-            let s1 = SessionState(
-                id: demoId,
+            // Stage 1: Three concurrent agents active (Antigravity running with steps + Claude Code + Codex CLI)
+            let agy1 = SessionState(
+                id: demoAgyId,
                 title: "重构支付网关并补充集成测试",
                 sessionName: "支付网关重构",
                 currentCommand: "重构支付网关并补充集成测试",
@@ -879,68 +678,155 @@ final class SessionMonitor {
                 workspaceName: "checkout-service",
                 modelName: "Gemini 4",
                 status: .running,
-                focus: "正在分析现有 Stripe Webhook 验签逻辑",
-                activeToolName: "read_file",
-                activeToolSummary: "读取文件：WebhookHandler.swift",
-                activeToolStartedAt: now,
+                focus: "正在重构 Webhook 幂等重试队列",
+                activeToolName: "edit_file",
+                activeToolSummary: "编辑文件：WebhookHandler.swift",
+                activeToolStartedAt: t1,
                 steps: [
                     StepItem(index: 0, title: "梳理 Webhook 验签代码", status: .done),
                     StepItem(index: 1, title: "重构幂等重试队列", status: .inProgress),
                     StepItem(index: 2, title: "运行全量单元测试", status: .pending)
                 ],
                 source: .demo,
-                updatedAt: now,
+                updatedAt: t1,
                 unreadAlert: false,
-                lastAlertFingerprint: "progress:demo-1:\(Int(now.timeIntervalSince1970))"
+                lastAlertFingerprint: "progress:demo-agy-1:\(stamp)",
+                agentKind: .antigravity,
+                startedAt: t1.addingTimeInterval(-24),
+                hostAppName: "Antigravity"
             )
-            demoSessionsById[demoId] = s1
-            rebuildMergedSessions(suppressAlerts: false)
 
-            try? await Task.sleep(for: .seconds(3.2))
+            let claude1 = SessionState(
+                id: demoClaudeId,
+                title: "排查 OAuth2 Token 刷新竞态",
+                sessionName: "auth-gateway",
+                currentCommand: "检查并发刷新导致的 401 失效问题",
+                thinkingSummary: "对比单飞锁与 Redis 黑名单策略",
+                workspacePath: "/Users/zven/Projects/auth-gateway",
+                workspaceName: "auth-gateway",
+                modelName: "Claude Sonnet 4",
+                status: .running,
+                focus: "正在分析 TokenRefreshCoordinator.ts",
+                activeToolName: "Read",
+                activeToolSummary: "读取 TokenRefreshCoordinator.ts",
+                activeToolStartedAt: t1.addingTimeInterval(-6),
+                steps: [
+                    StepItem(index: 0, title: "定位并发刷新竞态", status: .done),
+                    StepItem(index: 1, title: "制定滑动过期保护方案", status: .inProgress)
+                ],
+                source: .demo,
+                updatedAt: t1.addingTimeInterval(-1),
+                unreadAlert: false,
+                agentKind: .claudeCode,
+                startedAt: t1.addingTimeInterval(-42),
+                tokenUsage: TokenUsage(inputTokens: 8400, outputTokens: 1650, cachedTokens: 3200, totalTokens: 13250),
+                hostAppName: "Ghostty"
+            )
+
+            let codex1 = SessionState(
+                id: demoCodexId,
+                title: "修复账单对账任务并发冲突",
+                sessionName: "billing-worker",
+                currentCommand: "运行集成测试并生成 Token 统计报告",
+                thinkingSummary: "验证分布式锁与幂等键覆盖率",
+                workspacePath: "/Users/zven/Projects/billing-worker",
+                workspaceName: "billing-worker",
+                modelName: "o3-codex",
+                status: .running,
+                focus: "正在执行 cargo test --workspace",
+                activeToolName: "shell",
+                activeToolSummary: "执行 cargo test --workspace",
+                activeToolStartedAt: t1.addingTimeInterval(-10),
+                source: .demo,
+                updatedAt: t1.addingTimeInterval(-2),
+                unreadAlert: false,
+                agentKind: .codex,
+                startedAt: t1.addingTimeInterval(-65),
+                tokenUsage: TokenUsage(inputTokens: 11200, outputTokens: 2800, cachedTokens: 4500, totalTokens: 18500),
+                hostAppName: "iTerm2"
+            )
+
+            demoSessionsById[demoAgyId] = agy1
+            demoSessionsById[demoClaudeId] = claude1
+            demoSessionsById[demoCodexId] = codex1
+            reconcileAndPublish(suppressAlerts: false)
+
+            try? await Task.sleep(for: .seconds(2.8))
             guard !Task.isCancelled else { return }
 
-            // Stage 2: Pending Question
+            // Stage 2: Claude Code asks a question (waitingForInput) while Antigravity advances steps
             let t2 = Date()
-            var s2 = s1
-            s2.status = .waitingForInput
-            s2.focus = "等待你确认重试退避策略"
-            s2.activeToolName = "ask_question"
-            s2.activeToolSummary = "等待回答：是否启用指数退避最大 5 次重试？"
-            s2.pendingAction = PendingAction(
-                kind: .question,
-                title: "Agent 等待你回答",
-                detail: "检测到两种重试队列方案，是否启用指数退避（最大 5 次）并写入死信队列？",
-                toolName: "ask_question",
-                since: t2
-            )
-            s2.updatedAt = t2
-            s2.unreadAlert = true
-            s2.lastAlertFingerprint = "pending:demo-2:\(Int(t2.timeIntervalSince1970))"
-            demoSessionsById[demoId] = s2
-            rebuildMergedSessions(suppressAlerts: false)
-
-            try? await Task.sleep(for: .seconds(4.5))
-            guard !Task.isCancelled else { return }
-
-            // Stage 3: Completed
-            let t3 = Date()
-            var s3 = s2
-            s3.status = .completed
-            s3.pendingAction = nil
-            s3.activeToolName = nil
-            s3.activeToolSummary = nil
-            s3.focus = "已完成重构并通过 42 项测试"
-            s3.steps = [
+            var agy2 = agy1
+            agy2.focus = "正在运行全量单元测试"
+            agy2.activeToolName = "run_command"
+            agy2.activeToolSummary = "执行 swift test"
+            agy2.steps = [
                 StepItem(index: 0, title: "梳理 Webhook 验签代码", status: .done),
                 StepItem(index: 1, title: "重构幂等重试队列", status: .done),
-                StepItem(index: 2, title: "运行全量单元测试", status: .done)
+                StepItem(index: 2, title: "运行全量单元测试", status: .inProgress)
             ]
-            s3.lastReplyPreview = "已完成 Webhook 幂等重试改造，42 项集成测试全部通过，可随时审阅 diff。"
-            s3.updatedAt = t3
-            s3.unreadAlert = true
-            s3.lastAlertFingerprint = "completed:demo-3:\(Int(t3.timeIntervalSince1970))"
-            demoSessionsById[demoId] = s3
-            rebuildMergedSessions(suppressAlerts: false)
+            agy2.updatedAt = t2
+
+            var claude2 = claude1
+            claude2.status = .waitingForInput
+            claude2.focus = "等待你确认 Token 刷新策略"
+            claude2.activeToolName = "AskUserQuestion"
+            claude2.activeToolSummary = "等待回答：是否启用滑动过期并写入 Redis 黑名单？"
+            claude2.activeToolLikelyNeedsApproval = true
+            claude2.pendingAction = PendingAction(
+                kind: .question,
+                title: "Claude 等待你回答",
+                detail: "检测到两种刷新防重入策略，是否启用单飞锁 + Redis 黑名单双保险？",
+                toolName: "AskUserQuestion",
+                since: t2
+            )
+            claude2.updatedAt = t2
+            claude2.unreadAlert = true
+            claude2.lastAlertFingerprint = "pending:demo-claude-2:\(stamp)"
+
+            demoSessionsById[demoAgyId] = agy2
+            demoSessionsById[demoClaudeId] = claude2
+            reconcileAndPublish(suppressAlerts: false)
+
+            try? await Task.sleep(for: .seconds(3.6))
+            guard !Task.isCancelled else { return }
+
+            // Stage 3: Codex CLI completes with token telemetry while Antigravity & Claude remain visible
+            let t3 = Date()
+            var codex3 = codex1
+            codex3.status = .completed
+            codex3.pendingAction = nil
+            codex3.activeToolName = nil
+            codex3.activeToolSummary = nil
+            codex3.focus = "已完成账单对账修复并通过 42 项测试"
+            codex3.lastReplyPreview = "已修复分布式锁续期竞争问题，42 项集成测试全部通过（耗时 1m 12s）。"
+            codex3.tokenUsage = TokenUsage(
+                inputTokens: 14800,
+                outputTokens: 4200,
+                cachedTokens: 6100,
+                totalTokens: 25100
+            )
+            codex3.updatedAt = t3
+            codex3.unreadAlert = true
+            codex3.lastAlertFingerprint = "completed:demo-codex-3:\(stamp)"
+
+            demoSessionsById[demoCodexId] = codex3
+            reconcileAndPublish(suppressAlerts: false)
+
+            // Hold completed multi-agent showcase, then cleanly restore normal state
+            try? await Task.sleep(for: .seconds(6.5))
+            guard !Task.isCancelled else { return }
+
+            for id in demoIds {
+                demoSessionsById.removeValue(forKey: id)
+                previousSnapshotById.removeValue(forKey: id)
+                dismissedWatermarks.removeValue(forKey: id)
+            }
+            saveDismissedWatermarks()
+            if let toast = activeToast, demoIds.contains(toast.sessionId) {
+                dismissToast()
+            }
+            reconcileAndPublish(suppressAlerts: true)
         }
     }
 }

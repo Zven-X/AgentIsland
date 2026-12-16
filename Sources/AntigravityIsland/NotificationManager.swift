@@ -69,12 +69,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = alert.headline
         if let ws = alert.workspaceName, !ws.isEmpty {
-            content.subtitle = "\(alert.sessionTitle) · \(ws)"
+            content.subtitle = "\(alert.agentKind.displayName) · \(alert.sessionTitle) · \(ws)"
         } else {
-            content.subtitle = alert.sessionTitle
+            content.subtitle = "\(alert.agentKind.displayName) · \(alert.sessionTitle)"
         }
         content.body = alert.detail
-        content.userInfo = ["sessionId": alert.sessionId]
+        content.userInfo = [
+            "sessionId": alert.sessionId,
+            "agentKind": alert.agentKind.rawValue
+        ]
         // Avoid double sound when we already played custom NSSound
         if !shouldPlaySound {
             content.sound = .default
@@ -99,9 +102,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let sessionId = response.notification.request.content.userInfo["sessionId"] as? String
+        let userInfo = response.notification.request.content.userInfo
+        let sessionId = userInfo["sessionId"] as? String
+        let agentKind = (userInfo["agentKind"] as? String).flatMap(AgentKind.init(rawValue:)) ?? .antigravity
         _ = await MainActor.run {
-            AntigravityActivator.activateAntigravity(copyConversationId: sessionId)
+            AntigravityActivator.activate(agentKind: agentKind, sessionId: sessionId)
         }
     }
 }

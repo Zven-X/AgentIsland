@@ -44,6 +44,19 @@ public enum JSONHelpers {
         return nil
     }
 
+    /// Decodes a value that may either be a native integer OR a numeric string (e.g. `"120"`).
+    public static func unwrapInt(_ value: Any?) -> Int? {
+        guard let value else { return nil }
+        if value is NSNull { return nil }
+        if let i = value as? Int { return i }
+        if let n = value as? NSNumber { return n.intValue }
+        if let d = value as? Double { return Int(d) }
+        if let s = unwrapString(value), let i = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return i
+        }
+        return nil
+    }
+
     /// Estimates normal synchronous run time before a tool backgrounds (e.g. `run_command`'s `WaitMsBeforeAsync`).
     public static func expectedRunSeconds(name: String, args: [String: Any]) -> Double? {
         guard name.lowercased() == "run_command" else { return nil }
@@ -143,6 +156,44 @@ public enum JSONHelpers {
         return raw
     }
 
+    /// Strips wrapper tags commonly injected by CLIs/IDEs (e.g. `<system-reminder>`, `<ide_opened_file>`, `<environment_context>`).
+    public static func stripControlContextTags(_ raw: String) -> String {
+        var text = raw
+        let tagNames = [
+            "system-reminder",
+            "ide_opened_file",
+            "ide_selection",
+            "environment_context",
+            "local-command-stdout",
+            "local-command-caveat",
+            "command-name",
+            "command-message",
+            "command-args",
+            "INSTRUCTIONS",
+            "AGENTS.md"
+        ]
+        for tag in tagNames {
+            while let startRange = text.range(of: "<\(tag)", options: .caseInsensitive) {
+                if let closeTagRange = text.range(of: "</\(tag)>", options: .caseInsensitive, range: startRange.lowerBound..<text.endIndex) {
+                    text.removeSubrange(startRange.lowerBound..<closeTagRange.upperBound)
+                } else {
+                    break
+                }
+            }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func formatTokenCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fk", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+
     public static func parseSteps(from raw: Any?) -> [StepItem]? {
         guard let array = unwrapJSONObject(raw) as? [[String: Any]] else { return nil }
         var items: [StepItem] = []
@@ -151,6 +202,27 @@ public enum JSONHelpers {
             let statusRaw = unwrapString(dict["status"]) ?? "pending"
             let status = StepStatus(rawValue: statusRaw) ?? .pending
             items.append(StepItem(index: idx, title: title, status: status))
+        }
+        return items.isEmpty ? nil : items
+    }
+
+    public static func parseTodoSteps(from raw: Any?) -> [StepItem]? {
+        guard let array = unwrapJSONObject(raw) as? [[String: Any]] else { return nil }
+        var items: [StepItem] = []
+        for (idx, dict) in array.enumerated() {
+            guard let title = unwrapString(dict["content"]) ?? unwrapString(dict["title"]), !title.isEmpty else {
+                continue
+            }
+            let statusRaw = (unwrapString(dict["status"]) ?? "pending").lowercased()
+            let status: StepStatus
+            switch statusRaw {
+            case "completed", "done": status = .done
+            case "in_progress", "inprogress": status = .inProgress
+            case "skipped", "cancelled", "canceled": status = .skipped
+            case "failed", "error": status = .failed
+            default: status = .pending
+            }
+            items.append(StepItem(index: idx, title: truncate(title, maxLength: 64), status: status))
         }
         return items.isEmpty ? nil : items
     }
@@ -184,46 +256,71 @@ public enum JSONHelpers {
             return (truncate(toolSummary, maxLength: 72), bypass)
         }
         switch lower {
-        case "run_command":
+        case "run_command", "bash", "run_shell_command", "shell", "shell_command", "exec_command", "local_shell_call":
             let bypass = unwrapBool(args["BypassSandbox"]) == true
-            if let cmd = unwrapString(args["CommandLine"]), !cmd.isEmpty {
+            if let desc = unwrapString(args["description"]), !desc.isEmpty, lower != "run_command" {
+                return ("运行命令：\(truncate(desc, maxLength: 54))", bypass)
+            }
+            if let cmd = unwrapString(args["CommandLine"])
+                ?? unwrapString(args["command"])
+                ?? unwrapString(args["cmd"]),
+               !cmd.isEmpty {
                 return ("运行命令：\(truncate(cmd, maxLength: 54))", bypass)
             }
+            if let cmdArray = unwrapJSONObject(args["command"]) as? [Any] {
+                let joined = cmdArray.compactMap { unwrapString($0) }.joined(separator: " ")
+                if !joined.isEmpty {
+                    return ("运行命令：\(truncate(joined, maxLength: 54))", bypass)
+                }
+            }
             return ("运行终端命令", bypass)
-        case "write_file":
-            if let path = unwrapString(args["Path"]) {
+        case "write_file", "write":
+            if let path = unwrapString(args["Path"]) ?? unwrapString(args["file_path"]) ?? unwrapString(args["path"]) {
                 return ("写入文件：\(URL(fileURLWithPath: path).lastPathComponent)", false)
             }
             return ("写入文件", false)
-        case "edit_file":
-            if let path = unwrapString(args["Path"]) {
+        case "edit_file", "edit", "multiedit", "replace", "apply_patch":
+            if let path = unwrapString(args["Path"]) ?? unwrapString(args["file_path"]) ?? unwrapString(args["path"]) {
                 return ("编辑文件：\(URL(fileURLWithPath: path).lastPathComponent)", false)
             }
-            return ("编辑文件", false)
-        case "read_file":
-            if let path = unwrapString(args["Path"]) {
+            return (lower == "apply_patch" ? "应用代码补丁" : "编辑文件", false)
+        case "read_file", "read", "view_image":
+            if let path = unwrapString(args["Path"]) ?? unwrapString(args["file_path"]) ?? unwrapString(args["path"]) {
                 return ("读取文件：\(URL(fileURLWithPath: path).lastPathComponent)", false)
             }
             return ("读取文件", false)
+        case "glob", "list_directory":
+            if let pattern = unwrapString(args["pattern"]) ?? unwrapString(args["path"]) {
+                return ("查找文件：\(truncate(pattern, maxLength: 50))", false)
+            }
+            return ("查找文件", false)
+        case "grep", "search_file_content":
+            if let pattern = unwrapString(args["pattern"]) ?? unwrapString(args["query"]) {
+                return ("搜索代码：\(truncate(pattern, maxLength: 50))", false)
+            }
+            return ("搜索代码", false)
         case "update_focus":
             if let focus = unwrapString(args["focus"]), !focus.isEmpty {
                 return (truncate(focus, maxLength: 72), false)
             }
             return ("更新当前焦点", false)
-        case "update_steps":
+        case "update_steps", "todowrite":
             return ("更新任务步骤清单", false)
-        case "ask_question":
-            if let q = extractFirstQuestion(from: args["questions"]) {
-                return ("等待回答：\(q)", true)
+        case "ask_question", "askuserquestion", "ask_user", "request_user_input":
+            if let q = extractFirstQuestion(from: args["questions"]) ?? unwrapString(args["question"]), !q.isEmpty {
+                return ("等待回答：\(truncate(q, maxLength: 72))", true)
             }
             return ("等待你的选择", true)
-        case "invoke_subagent":
-            if let role = unwrapString(args["Role"]), !role.isEmpty {
-                return ("委派子代理：\(role)", false)
+        case "exitplanmode":
+            return ("方案待你确认", true)
+        case "invoke_subagent", "agent", "task":
+            if let role = unwrapString(args["Role"]) ?? unwrapString(args["description"]) ?? unwrapString(args["subagent_type"]),
+               !role.isEmpty {
+                return ("委派子代理：\(truncate(role, maxLength: 50))", false)
             }
             return ("启动子代理", false)
-        case "search_web":
-            if let query = unwrapString(args["query"]), !query.isEmpty {
+        case "search_web", "websearch", "google_web_search", "webfetch", "web_fetch":
+            if let query = unwrapString(args["query"]) ?? unwrapString(args["url"]), !query.isEmpty {
                 return ("联网搜索：\(truncate(query, maxLength: 50))", false)
             }
             return ("联网搜索", false)

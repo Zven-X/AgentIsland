@@ -62,6 +62,32 @@ struct DynamicIslandRootView: View {
         controller.topInset(for: screenId)
     }
 
+    private var isNotchMode: Bool {
+        metrics.hasNotch && compactLayout.isFlushTop
+    }
+
+    private var topCornerRadius: CGFloat {
+        if isNotchMode {
+            switch presentation {
+            case .compact, .hidden: return 8
+            case .toast: return 10
+            case .expanded, .settings: return 12
+            }
+        }
+        return bottomCornerRadius
+    }
+
+    private var bottomCornerRadius: CGFloat {
+        switch presentation {
+        case .compact, .hidden:
+            return metrics.hasNotch ? 15 : floor(islandSize.height / 2)
+        case .toast:
+            return 22
+        case .expanded, .settings:
+            return 26
+        }
+    }
+
     private var rimAccentColor: Color {
         if let toast = controller.monitor.activeToast {
             return IslandTheme.color(for: toast.kind)
@@ -87,11 +113,25 @@ struct DynamicIslandRootView: View {
                     .background(islandBackground)
                     .clipShape(islandShape)
                     .overlay(islandBorder)
+                    .background(
+                        GeometryReader { geo in
+                            let rect = geo.frame(in: .named("islandRoot"))
+                            Color.clear
+                                .onAppear {
+                                    controller.updateInteractiveRect(rect, for: screenId)
+                                }
+                                .onChange(of: rect) { _, newRect in
+                                    controller.updateInteractiveRect(newRect, for: screenId)
+                                }
+                        }
+                    )
                     .shadow(
-                        color: hasUrgentGlow ? rimAccentColor.opacity(0.32) : Color.black.opacity(presentation == .compact ? 0.35 : 0.55),
-                        radius: presentation == .compact ? 5 : 20,
+                        color: presentation == .compact
+                            ? .clear
+                            : (hasUrgentGlow ? rimAccentColor.opacity(0.32) : Color.black.opacity(0.55)),
+                        radius: presentation == .compact ? 0 : 20,
                         x: 0,
-                        y: presentation == .compact ? 2 : 10
+                        y: presentation == .compact ? 0 : 10
                     )
                     .padding(.top, topInset)
                     .onHover { hovering in
@@ -104,7 +144,13 @@ struct DynamicIslandRootView: View {
                     .transition(.scale(scale: 0.92, anchor: .top).combined(with: .opacity))
             }
         }
+        .coordinateSpace(name: "islandRoot")
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: presentation) { _, next in
+            if next == .hidden {
+                controller.updateInteractiveRect(nil, for: screenId)
+            }
+        }
         .animation(.spring(response: 0.36, dampingFraction: 0.78), value: presentation)
         .animation(.spring(response: 0.36, dampingFraction: 0.78), value: islandSize)
         .preferredColorScheme(.dark)
@@ -134,23 +180,11 @@ struct DynamicIslandRootView: View {
         }
     }
 
-    private var islandShape: UnevenRoundedRectangle {
-        let bottomRadius: CGFloat
-        switch presentation {
-        case .compact, .hidden:
-            bottomRadius = metrics.hasNotch ? 15 : floor(islandSize.height / 2)
-        case .toast:
-            bottomRadius = 22
-        case .expanded, .settings:
-            bottomRadius = 26
-        }
-        let topRadius: CGFloat = metrics.hasNotch ? 0 : bottomRadius
-        return UnevenRoundedRectangle(
-            topLeadingRadius: topRadius,
-            bottomLeadingRadius: bottomRadius,
-            bottomTrailingRadius: bottomRadius,
-            topTrailingRadius: topRadius,
-            style: .continuous
+    private var islandShape: NotchShape {
+        NotchShape(
+            isNotchMode: isNotchMode,
+            topCornerRadius: topCornerRadius,
+            bottomCornerRadius: bottomCornerRadius
         )
     }
 
@@ -196,21 +230,28 @@ struct DynamicIslandRootView: View {
 
     private var notchCompactPill: some View {
         let wingW = compactLayout.notchWingWidth
-        let showWingText = wingW >= 62
+        let earInset = isNotchMode ? topCornerRadius : 0
+        let usableWingW = max(28, wingW - earInset)
+        let showWingText = usableWingW >= 54
         let primary = displayedCompactSession
         let isRotating = activeCompactSessions.count > 1
         let maxRotateSec = controller.settingsStore.settings.multiTaskRotateSeconds
         let statusColor = primary.map { IslandTheme.color(for: $0.status) } ?? IslandTheme.slate
 
         return HStack(spacing: 0) {
-            // Left Wing (safely outside hardware notch)
-            HStack(spacing: 4) {
+            // Left Wing (safely inside concave ear bounds and outside hardware notch)
+            HStack(spacing: 3.5) {
                 if let primary {
                     PulsingStatusOrb(
                         color: statusColor,
                         isAnimating: primary.status.isActive,
-                        size: 7
+                        size: 6.5
                     )
+                    if usableWingW >= 46 {
+                        Image(systemName: IslandTheme.iconName(for: primary.agentKind))
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(IslandTheme.color(for: primary.agentKind))
+                    }
                     if showWingText {
                         MarqueeText(
                             text: primary.compactTickerText,
@@ -226,28 +267,28 @@ struct DynamicIslandRootView: View {
                     }
                 } else {
                     Image(systemName: "orbit")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(IslandTheme.cyan.opacity(0.85))
                     if showWingText {
-                        Text("AGY")
+                        Text("AI")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.white.opacity(0.75))
                     }
                 }
             }
+            .padding(.leading, earInset + 2)
             .frame(width: wingW, height: islandSize.height)
-            .padding(.leading, 2)
 
             // Hardware notch center cutout
             Color.clear
                 .frame(width: metrics.notchWidth, height: islandSize.height)
 
-            // Right Wing (safely outside hardware notch)
+            // Right Wing (safely inside concave ear bounds and outside hardware notch)
             HStack(spacing: 4) {
                 compactRightBadge(tight: !showWingText)
             }
+            .padding(.trailing, earInset + 2)
             .frame(width: wingW, height: islandSize.height)
-            .padding(.trailing, 2)
         }
     }
 
@@ -259,13 +300,17 @@ struct DynamicIslandRootView: View {
         let isSlimHeight = islandSize.height <= 26
         let isTightWidth = islandSize.width < 185
 
-        return HStack(spacing: isTightWidth ? 5 : 7) {
+        return HStack(spacing: isTightWidth ? 5 : 6.5) {
             if let primary {
                 PulsingStatusOrb(
                     color: statusColor,
                     isAnimating: primary.status.isActive,
                     size: isSlimHeight ? 6.5 : 7.5
                 )
+
+                Image(systemName: IslandTheme.iconName(for: primary.agentKind))
+                    .font(.system(size: isSlimHeight ? 9 : 10, weight: .bold))
+                    .foregroundStyle(IslandTheme.color(for: primary.agentKind))
 
                 MarqueeText(
                     text: primary.compactTickerText,
@@ -284,7 +329,7 @@ struct DynamicIslandRootView: View {
                 Image(systemName: "orbit")
                     .font(.system(size: isSlimHeight ? 10.5 : 12, weight: .semibold))
                     .foregroundStyle(IslandTheme.cyan)
-                Text(isTightWidth ? "Antigravity" : "Antigravity 监控中")
+                Text(isTightWidth ? "AgentIsland" : "AgentIsland 监控中")
                     .font(.system(size: isSlimHeight ? 10.5 : 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.84))
                     .lineLimit(1)
@@ -300,8 +345,15 @@ struct DynamicIslandRootView: View {
 
     @ViewBuilder
     private func compactRightBadge(tight: Bool) -> some View {
+        let _ = controller.monitor.tickCounter
         let urgentCount = controller.monitor.urgentSessions.count
         let runningCount = controller.monitor.runningSessions.count
+        let showElapsed = controller.settingsStore.settings.showElapsedInCompact
+        let activeForElapsed = displayedCompactSession ?? controller.monitor.runningSessions.first
+        let elapsedText: String? = showElapsed ? activeForElapsed.map { s in
+            let ref = s.startedAt ?? s.activeToolStartedAt ?? s.updatedAt
+            return JSONHelpers.durationString(since: ref)
+        } : nil
 
         if urgentCount > 0 {
             HStack(spacing: 2.5) {
@@ -319,7 +371,12 @@ struct DynamicIslandRootView: View {
                 MiniEqualizerBars(color: IslandTheme.cyan)
                     .scaleEffect(tight ? 0.85 : 1.0)
                 if activeCompactSessions.count > 1 {
-                    if !tight {
+                    if !tight, let elapsedText, !metrics.hasNotch {
+                        Text("\(displayedCompactIndex + 1)/\(activeCompactSessions.count) · \(elapsedText)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(IslandTheme.cyan)
+                            .lineLimit(1)
+                    } else if !tight {
                         Text("\(displayedCompactIndex + 1)/\(activeCompactSessions.count)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(IslandTheme.cyan)
@@ -327,6 +384,18 @@ struct DynamicIslandRootView: View {
                         Text("\(runningCount)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(IslandTheme.cyan)
+                    }
+                } else if !tight, let elapsedText {
+                    if !metrics.hasNotch, let primary = controller.monitor.runningSessions.first, !primary.steps.isEmpty {
+                        Text("\(primary.displayStepNumber)/\(primary.steps.count) · \(elapsedText)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(IslandTheme.cyan)
+                            .lineLimit(1)
+                    } else {
+                        Text(elapsedText)
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(IslandTheme.cyan)
+                            .lineLimit(1)
                     }
                 } else if !tight, let primary = controller.monitor.runningSessions.first, !primary.steps.isEmpty {
                     Text("\(primary.displayStepNumber)/\(primary.steps.count)")
@@ -362,6 +431,7 @@ struct DynamicIslandRootView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
+                        AgentBadgeView(agent: toast.agentKind, showFullName: false)
                         Text(toast.headline)
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(accent)
@@ -382,7 +452,11 @@ struct DynamicIslandRootView: View {
 
                 Button {
                     controller.monitor.markRead(sessionId: toast.sessionId)
-                    AntigravityActivator.activateAntigravity(copyConversationId: toast.sessionId)
+                    if let session = controller.monitor.sessions.first(where: { $0.id == toast.sessionId }) {
+                        AntigravityActivator.activateSession(session)
+                    } else {
+                        AntigravityActivator.activateAntigravity(copyConversationId: toast.sessionId)
+                    }
                     controller.collapseNow()
                 } label: {
                     Text("前往")
@@ -412,7 +486,7 @@ struct DynamicIslandRootView: View {
                 .lineLimit(2)
                 .padding(.leading, 36)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isNotchMode ? max(14, topCornerRadius + 4) : 14)
         .padding(.bottom, 12)
         .padding(.top, metrics.hasNotch ? metrics.effectiveMenuBarHeight + 6 : 12)
         .contentShape(Rectangle())
@@ -431,7 +505,7 @@ struct DynamicIslandRootView: View {
                     Image(systemName: "orbit")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(IslandTheme.cyan)
-                    Text("Antigravity")
+                    Text("AgentIsland")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.white)
                 }
@@ -553,6 +627,67 @@ struct DynamicIslandRootView: View {
                 }
             }
 
+            // Multi-Agent Filter / Summary Pill Row (shown when multiple agents have sessions)
+            if controller.presentAgents.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        let allSelected = controller.effectiveAgentFilter == nil
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                controller.selectedAgentFilter = nil
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("全部 Agent")
+                                    .font(.system(size: 10, weight: allSelected ? .semibold : .medium))
+                                Text("\(controller.monitor.sessions.count)")
+                                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                                    .foregroundStyle(allSelected ? .black : IslandTheme.subtleText)
+                            }
+                            .foregroundStyle(allSelected ? .black : .white.opacity(0.78))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(allSelected ? Color.white : Color.white.opacity(0.07), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(controller.presentAgents, id: \.self) { agent in
+                            let selected = controller.effectiveAgentFilter == agent
+                            let agentColor = IslandTheme.color(for: agent)
+                            let agentCount = controller.monitor.sessions.filter { $0.agentKind == agent }.count
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    controller.selectedAgentFilter = (controller.selectedAgentFilter == agent) ? nil : agent
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(agentColor)
+                                        .frame(width: 5.5, height: 5.5)
+                                    Text(agent.displayName)
+                                        .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                    Text("\(agentCount)")
+                                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                                        .foregroundStyle(selected ? .black : IslandTheme.subtleText)
+                                }
+                                .foregroundStyle(selected ? .black : .white.opacity(0.84))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    selected ? agentColor : agentColor.opacity(0.14),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(agentColor.opacity(selected ? 0 : 0.28), lineWidth: 0.5)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
             // Session List or Empty State
             if controller.filteredSessions.isEmpty {
                 emptyStateView
@@ -563,9 +698,9 @@ struct DynamicIslandRootView: View {
                             SessionCardView(
                                 session: session,
                                 tick: controller.monitor.tickCounter,
-                                onOpenAntigravity: {
+                                onOpenSession: {
                                     controller.monitor.markRead(sessionId: session.id)
-                                    AntigravityActivator.activateAntigravity(copyConversationId: session.id)
+                                    AntigravityActivator.activateSession(session)
                                     if !controller.isPinnedOpen {
                                         controller.collapseNow()
                                     }
@@ -583,7 +718,7 @@ struct DynamicIslandRootView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isNotchMode ? max(14, topCornerRadius + 4) : 14)
         .padding(.bottom, 12)
         .padding(.top, metrics.hasNotch ? metrics.effectiveMenuBarHeight + 6 : 12)
     }
@@ -594,11 +729,11 @@ struct DynamicIslandRootView: View {
                 .font(.system(size: 24))
                 .foregroundStyle(IslandTheme.cyan.opacity(0.75))
 
-            Text("暂无匹配的反重力活跃会话")
+            Text("暂无匹配的活跃 Agent 会话")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
 
-            Text("正在监听 Antigravity Hook 与本地会话日志，有新进展或待处理时会自动提醒你。")
+            Text("正在监听 Antigravity、Claude Code、Codex CLI 与 Gemini CLI 会话，有新进展或待处理时会自动提醒你。")
                 .font(.system(size: 11))
                 .foregroundStyle(IslandTheme.subtleText)
                 .multilineTextAlignment(.center)

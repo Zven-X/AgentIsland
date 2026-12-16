@@ -53,7 +53,8 @@ public enum TranscriptParser {
         options: ParseOptions = ParseOptions(),
         now: Date = Date()
     ) -> SessionState? {
-        guard let content = String(data: data, encoding: .utf8) else { return nil }
+        guard !data.isEmpty else { return nil }
+        let content = String(decoding: data, as: UTF8.self)
 
         var session = SessionState(
             id: conversationId,

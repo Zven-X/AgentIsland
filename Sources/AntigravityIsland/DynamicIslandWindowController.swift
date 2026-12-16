@@ -2,6 +2,23 @@ import AppKit
 import SwiftUI
 import AntigravityIslandCore
 
+/// Hosting view that restricts hit-testing to the visible interactive island rect,
+/// letting clicks in transparent shadow margins pass through to underlying menu-bar items and windows.
+final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
+    var interactiveRectProvider: (() -> CGRect?)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let rect = interactiveRectProvider?(), !rect.isEmpty else {
+            return nil
+        }
+        let localPoint = convert(point, from: superview)
+        guard rect.contains(localPoint) else {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+}
+
 /// Non-activating borderless panel that floats smoothly at the notch / menu bar center across all Spaces.
 final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -39,10 +56,16 @@ final class DynamicIslandWindowController {
     private final class ScreenPanelEntry {
         let screenId: String
         let panel: IslandPanel
-        let hostingView: NSHostingView<DynamicIslandRootView>
+        let hostingView: PassthroughHostingView<DynamicIslandRootView>
         var shrinkTask: Task<Void, Never>?
+        var lastTargetFrame: NSRect?
+        var lastPresentation: IslandPresentation?
 
-        init(screenId: String, panel: IslandPanel, hostingView: NSHostingView<DynamicIslandRootView>) {
+        init(
+            screenId: String,
+            panel: IslandPanel,
+            hostingView: PassthroughHostingView<DynamicIslandRootView>
+        ) {
             self.screenId = screenId
             self.panel = panel
             self.hostingView = hostingView
@@ -66,6 +89,9 @@ final class DynamicIslandWindowController {
         controller.onLayoutChange = { [weak self] in
             self?.syncAllPanels()
         }
+        controller.onRequestKeyFocus = { [weak self] screenId in
+            self?.focusPanelIfAllowed(screenId: screenId)
+        }
 
         setupObservers()
         refreshScreensAndPanels(immediate: true)
@@ -77,6 +103,7 @@ final class DynamicIslandWindowController {
 
     func cleanup() {
         cursorCheckTimer?.invalidate()
+        controller.cleanup()
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -106,7 +133,13 @@ final class DynamicIslandWindowController {
                 guard let self, self.controller.isAnyExpanded else { return }
                 let mouseLoc = NSEvent.mouseLocation
                 let hitAny = self.entriesByScreenId.values.contains { entry in
-                    entry.panel.isVisible && entry.panel.frame.contains(mouseLoc)
+                    guard entry.panel.isVisible,
+                          let localRect = self.effectiveInteractiveRect(for: entry) else {
+                        return false
+                    }
+                    let rectInWindow = entry.hostingView.convert(localRect, to: nil)
+                    let rectInScreen = entry.panel.convertToScreen(rectInWindow)
+                    return rectInScreen.contains(mouseLoc)
                 }
                 if !hitAny {
                     self.controller.collapseNow()
@@ -153,6 +186,7 @@ final class DynamicIslandWindowController {
                 controller.activeExpandedScreenId = nil
                 controller.isSettingsOpen = false
                 controller.isPinnedOpen = false
+                controller.isClickExpanded = false
             }
         }
 
@@ -160,23 +194,30 @@ final class DynamicIslandWindowController {
         for (id, entry) in entriesByScreenId where !targetIds.contains(id) {
             entry.shrinkTask?.cancel()
             entry.panel.orderOut(nil)
+            controller.updateInteractiveRect(nil, for: id)
             entriesByScreenId.removeValue(forKey: id)
         }
 
         // Create missing panels
         for m in targetMetrics where entriesByScreenId[m.screenId] == nil {
             let rootView = DynamicIslandRootView(controller: controller, screenId: m.screenId)
-            let hosting = NSHostingView(rootView: rootView)
+            let hosting = PassthroughHostingView(rootView: rootView)
             hosting.wantsLayer = true
             hosting.layer?.backgroundColor = NSColor.clear.cgColor
 
             let panel = IslandPanel(contentRect: CGRect(x: 0, y: 0, width: 260, height: 48))
             panel.contentView = hosting
-            entriesByScreenId[m.screenId] = ScreenPanelEntry(
+
+            let entry = ScreenPanelEntry(
                 screenId: m.screenId,
                 panel: panel,
                 hostingView: hosting
             )
+            hosting.interactiveRectProvider = { [weak self, weak entry] in
+                guard let self, let entry else { return nil }
+                return self.effectiveInteractiveRect(for: entry)
+            }
+            entriesByScreenId[m.screenId] = entry
         }
 
         syncAllPanels(immediate: immediate)
@@ -199,7 +240,9 @@ final class DynamicIslandWindowController {
         }
 
         for m in targetMetrics {
-            controller.metricsByScreenId[m.screenId] = m
+            if controller.metricsByScreenId[m.screenId] != m {
+                controller.metricsByScreenId[m.screenId] = m
+            }
             guard let entry = entriesByScreenId[m.screenId] else { continue }
             syncPanel(entry: entry, metrics: m, immediate: immediate)
         }
@@ -209,14 +252,21 @@ final class DynamicIslandWindowController {
         let state = controller.presentation(for: metrics.screenId)
 
         if state == .hidden {
+            if entry.lastPresentation == .hidden && !entry.panel.isVisible && entry.shrinkTask == nil {
+                return
+            }
+            entry.lastPresentation = .hidden
+            entry.lastTargetFrame = nil
             entry.shrinkTask?.cancel()
             entry.shrinkTask = Task { [weak self, weak entry] in
                 try? await Task.sleep(for: .milliseconds(immediate ? 0 : 260))
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, let entry else { return }
+                    entry.shrinkTask = nil
                     if self.controller.presentation(for: entry.screenId) == .hidden {
                         entry.panel.orderOut(nil)
+                        self.controller.updateInteractiveRect(nil, for: entry.screenId)
                     }
                 }
             }
@@ -224,9 +274,29 @@ final class DynamicIslandWindowController {
         }
 
         let desiredFrame = computePanelFrame(for: metrics)
-        let isExpanding = desiredFrame.width > entry.panel.frame.width || desiredFrame.height > entry.panel.frame.height
 
+        // Never allow WindowServer shadows in compact mode (prevents invisible click interception).
+        if state == .compact && entry.panel.hasShadow {
+            entry.panel.hasShadow = false
+        }
+
+        // Skip redundant frame/order updates when idle and unchanged.
+        if entry.panel.isVisible,
+           entry.lastPresentation == state,
+           entry.lastTargetFrame == desiredFrame {
+            if entry.panel.frame == desiredFrame && entry.shrinkTask == nil {
+                return
+            }
+            if entry.shrinkTask != nil && !immediate {
+                return
+            }
+        }
+
+        let isExpanding = desiredFrame.width > entry.panel.frame.width || desiredFrame.height > entry.panel.frame.height
+        entry.lastPresentation = state
+        entry.lastTargetFrame = desiredFrame
         entry.shrinkTask?.cancel()
+        entry.shrinkTask = nil
 
         if !entry.panel.isVisible {
             entry.panel.setFrame(desiredFrame, display: true)
@@ -243,15 +313,51 @@ final class DynamicIslandWindowController {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, let entry else { return }
+                    entry.shrinkTask = nil
                     guard self.controller.presentation(for: entry.screenId) != .hidden,
                           let latestMetrics = self.controller.metricsByScreenId[entry.screenId] else {
                         return
                     }
                     let f = self.computePanelFrame(for: latestMetrics)
-                    entry.panel.setFrame(f, display: true)
+                    entry.lastTargetFrame = f
+                    if entry.panel.frame != f {
+                        entry.panel.setFrame(f, display: true)
+                    }
                 }
             }
         }
+    }
+
+    private func focusPanelIfAllowed(screenId: String) {
+        let state = controller.presentation(for: screenId)
+        guard (state == .expanded || state == .settings),
+              controller.isClickExpanded,
+              let entry = entriesByScreenId[screenId] else {
+            return
+        }
+        if !entry.panel.isVisible {
+            syncAllPanels(immediate: true)
+        }
+        entry.panel.makeKey()
+    }
+
+    private func effectiveInteractiveRect(for entry: ScreenPanelEntry) -> CGRect? {
+        let state = controller.presentation(for: entry.screenId)
+        guard state != .hidden else { return nil }
+
+        let islandSize = controller.targetIslandSize(for: entry.screenId)
+        let topInset = controller.topInset(for: entry.screenId)
+        let viewBounds = entry.hostingView.bounds
+
+        if let reported = controller.interactiveRect(for: entry.screenId),
+           !reported.isEmpty,
+           abs(reported.midX - viewBounds.midX) <= 6,
+           reported.maxX <= viewBounds.width + 2 {
+            return reported
+        }
+
+        let originX = max(0, (viewBounds.width - islandSize.width) / 2)
+        return CGRect(x: originX, y: topInset, width: islandSize.width, height: islandSize.height)
     }
 
     private func computePanelFrame(for metrics: ScreenMetrics) -> NSRect {
@@ -259,9 +365,10 @@ final class DynamicIslandWindowController {
         let topInset = controller.topInset(for: metrics.screenId)
         let state = controller.presentation(for: metrics.screenId)
 
-        // Keep horizontal shadow margin super tight in compact mode so adjacent menu bar icons stay 100% clickable!
-        let hMargin: CGFloat = state == .compact ? 6 : shadowHorizontalMargin
-        let bMargin: CGFloat = state == .compact ? 8 : shadowBottomMargin
+        // Suppress horizontal shadow margin and keep bottom margin ultra-tight in compact mode
+        // so WindowServer never intercepts clicks on adjacent menu-bar icons.
+        let hMargin: CGFloat = state == .compact ? 0 : shadowHorizontalMargin
+        let bMargin: CGFloat = state == .compact ? 2 : shadowBottomMargin
 
         let panelWidth = islandSize.width + hMargin * 2
         let panelHeight = islandSize.height + topInset + bMargin

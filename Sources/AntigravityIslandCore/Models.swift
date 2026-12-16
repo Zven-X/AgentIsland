@@ -112,6 +112,7 @@ public struct IslandAlert: Sendable, Equatable, Identifiable {
     public var headline: String
     public var detail: String
     public var timestamp: Date
+    public var agentKind: AgentKind
 
     public init(
         id: String = UUID().uuidString,
@@ -121,7 +122,8 @@ public struct IslandAlert: Sendable, Equatable, Identifiable {
         kind: AlertEventKind,
         headline: String,
         detail: String,
-        timestamp: Date = Date()
+        timestamp: Date = Date(),
+        agentKind: AgentKind = .antigravity
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -131,6 +133,7 @@ public struct IslandAlert: Sendable, Equatable, Identifiable {
         self.headline = headline
         self.detail = detail
         self.timestamp = timestamp
+        self.agentKind = agentKind
     }
 }
 
@@ -162,6 +165,10 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
     public var updatedAt: Date
     public var unreadAlert: Bool
     public var lastAlertFingerprint: String?
+    public var agentKind: AgentKind
+    public var startedAt: Date?
+    public var tokenUsage: TokenUsage?
+    public var hostAppName: String?
 
     public init(
         id: String,
@@ -190,7 +197,11 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         source: EventSource = .hook,
         updatedAt: Date = Date(),
         unreadAlert: Bool = false,
-        lastAlertFingerprint: String? = nil
+        lastAlertFingerprint: String? = nil,
+        agentKind: AgentKind = .antigravity,
+        startedAt: Date? = nil,
+        tokenUsage: TokenUsage? = nil,
+        hostAppName: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -219,6 +230,80 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         self.updatedAt = updatedAt
         self.unreadAlert = unreadAlert
         self.lastAlertFingerprint = lastAlertFingerprint
+        self.agentKind = agentKind
+        self.startedAt = startedAt
+        self.tokenUsage = tokenUsage
+        self.hostAppName = hostAppName
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case sessionName
+        case currentCommand
+        case thinkingSummary
+        case workspacePath
+        case workspaceName
+        case modelName
+        case status
+        case focus
+        case activeToolName
+        case activeToolId
+        case activeToolSummary
+        case activeToolStartedAt
+        case activeToolLikelyNeedsApproval
+        case activeToolExpectedRunSeconds
+        case steps
+        case pendingAction
+        case lastReplyPreview
+        case lastError
+        case lastHookEvent
+        case terminationReason
+        case transcriptPath
+        case source
+        case updatedAt
+        case unreadAlert
+        case lastAlertFingerprint
+        case agentKind
+        case startedAt
+        case tokenUsage
+        case hostAppName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let agentKind = try c.decodeIfPresent(AgentKind.self, forKey: .agentKind) ?? .antigravity
+        self.agentKind = agentKind
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? agentKind.defaultSessionTitle
+        self.sessionName = try c.decodeIfPresent(String.self, forKey: .sessionName)
+        self.currentCommand = try c.decodeIfPresent(String.self, forKey: .currentCommand)
+        self.thinkingSummary = try c.decodeIfPresent(String.self, forKey: .thinkingSummary)
+        self.workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
+        self.workspaceName = try c.decodeIfPresent(String.self, forKey: .workspaceName)
+        self.modelName = try c.decodeIfPresent(String.self, forKey: .modelName)
+        self.status = try c.decodeIfPresent(SessionStatus.self, forKey: .status) ?? .idle
+        self.focus = try c.decodeIfPresent(String.self, forKey: .focus)
+        self.activeToolName = try c.decodeIfPresent(String.self, forKey: .activeToolName)
+        self.activeToolId = try c.decodeIfPresent(String.self, forKey: .activeToolId)
+        self.activeToolSummary = try c.decodeIfPresent(String.self, forKey: .activeToolSummary)
+        self.activeToolStartedAt = try c.decodeIfPresent(Date.self, forKey: .activeToolStartedAt)
+        self.activeToolLikelyNeedsApproval = try c.decodeIfPresent(Bool.self, forKey: .activeToolLikelyNeedsApproval) ?? false
+        self.activeToolExpectedRunSeconds = try c.decodeIfPresent(Double.self, forKey: .activeToolExpectedRunSeconds)
+        self.steps = try c.decodeIfPresent([StepItem].self, forKey: .steps) ?? []
+        self.pendingAction = try c.decodeIfPresent(PendingAction.self, forKey: .pendingAction)
+        self.lastReplyPreview = try c.decodeIfPresent(String.self, forKey: .lastReplyPreview)
+        self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        self.lastHookEvent = try c.decodeIfPresent(String.self, forKey: .lastHookEvent)
+        self.terminationReason = try c.decodeIfPresent(String.self, forKey: .terminationReason)
+        self.transcriptPath = try c.decodeIfPresent(String.self, forKey: .transcriptPath)
+        self.source = try c.decodeIfPresent(EventSource.self, forKey: .source) ?? .hook
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.unreadAlert = try c.decodeIfPresent(Bool.self, forKey: .unreadAlert) ?? false
+        self.lastAlertFingerprint = try c.decodeIfPresent(String.self, forKey: .lastAlertFingerprint)
+        self.startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+        self.tokenUsage = try c.decodeIfPresent(TokenUsage.self, forKey: .tokenUsage)
+        self.hostAppName = try c.decodeIfPresent(String.self, forKey: .hostAppName)
     }
 
     public var completedStepsCount: Int {
@@ -250,9 +335,12 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         steps.first(where: { $0.status == .inProgress })
     }
 
-    private static func isGenericTitle(_ text: String) -> Bool {
+    public static func isGenericTitle(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || trimmed == "Antigravity 会话" || trimmed.hasSuffix("新会话")
+        if trimmed.isEmpty || trimmed == "Antigravity 会话" || trimmed.hasSuffix("新会话") {
+            return true
+        }
+        return AgentKind.allCases.contains { $0.defaultSessionTitle == trimmed }
     }
 
     /// Detects context-free short follow-up prompts (e.g. "继续", "再提交一个 commit") that make poor session titles
@@ -301,7 +389,7 @@ public struct SessionState: Codable, Sendable, Equatable, Identifiable {
         if !cleanTitle.isEmpty {
             return cleanTitle
         }
-        return "Antigravity 会话"
+        return agentKind.defaultSessionTitle
     }
 
     /// Current user turn instruction (当前会话指令).
@@ -485,6 +573,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var autoCollapseSeconds: Double
     public var multiTaskRotateSeconds: Double
     public var showSystemNotifications: Bool
+    public var enabledAgents: Set<AgentKind>
+    public var hoverToExpand: Bool
+    public var showElapsedInCompact: Bool
 
     public static let availableSounds: [String] = [
         "Glass", "Ping", "Pop", "Hero", "Submarine", "Tink", "Purr", "Funk"
@@ -506,7 +597,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
         approvalWaitSeconds: 12.0,
         autoCollapseSeconds: 5.0,
         multiTaskRotateSeconds: 5.0,
-        showSystemNotifications: true
+        showSystemNotifications: true,
+        enabledAgents: Set(AgentKind.allCases),
+        hoverToExpand: true,
+        showElapsedInCompact: true
     )
 
     public init(
@@ -525,7 +619,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
         approvalWaitSeconds: Double = 12.0,
         autoCollapseSeconds: Double = 5.0,
         multiTaskRotateSeconds: Double = 5.0,
-        showSystemNotifications: Bool = true
+        showSystemNotifications: Bool = true,
+        enabledAgents: Set<AgentKind> = Set(AgentKind.allCases),
+        hoverToExpand: Bool = true,
+        showElapsedInCompact: Bool = true
     ) {
         self.displayMode = displayMode
         self.screenPreference = screenPreference
@@ -543,12 +640,16 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.autoCollapseSeconds = autoCollapseSeconds
         self.multiTaskRotateSeconds = multiTaskRotateSeconds
         self.showSystemNotifications = showSystemNotifications
+        self.enabledAgents = enabledAgents
+        self.hoverToExpand = hoverToExpand
+        self.showElapsedInCompact = showElapsedInCompact
     }
 
     enum CodingKeys: String, CodingKey {
         case displayMode, screenPreference, fixedScreenId, fixedScreenName, menuBarWidthMode
         case notifyPending, notifyStalledTools, notifyCompleted, notifyError, notifyProgress
         case playSound, soundName, approvalWaitSeconds, autoCollapseSeconds, multiTaskRotateSeconds, showSystemNotifications
+        case enabledAgents, hoverToExpand, showElapsedInCompact
     }
 
     public init(from decoder: Decoder) throws {
@@ -570,5 +671,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.autoCollapseSeconds = try c.decodeIfPresent(Double.self, forKey: .autoCollapseSeconds) ?? d.autoCollapseSeconds
         self.multiTaskRotateSeconds = try c.decodeIfPresent(Double.self, forKey: .multiTaskRotateSeconds) ?? d.multiTaskRotateSeconds
         self.showSystemNotifications = try c.decodeIfPresent(Bool.self, forKey: .showSystemNotifications) ?? d.showSystemNotifications
+        self.enabledAgents = try c.decodeIfPresent(Set<AgentKind>.self, forKey: .enabledAgents) ?? d.enabledAgents
+        self.hoverToExpand = try c.decodeIfPresent(Bool.self, forKey: .hoverToExpand) ?? d.hoverToExpand
+        self.showElapsedInCompact = try c.decodeIfPresent(Bool.self, forKey: .showElapsedInCompact) ?? d.showElapsedInCompact
     }
 }

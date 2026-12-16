@@ -32,9 +32,10 @@ public enum SessionFileStore {
     ) throws {
         try SharedPaths.ensureDirectoriesExist(sessionsDir: sessionsDir, lockDir: lockDir)
         let targetURL = SharedPaths.sessionFileURL(for: session.id, in: sessionsDir)
+        let safeId = SharedPaths.sanitizedSessionFilenameComponent(session.id)
         let data = try makeEncoder().encode(session)
         let tempURL = targetURL.deletingLastPathComponent()
-            .appendingPathComponent(".\(session.id).\(UUID().uuidString).tmp")
+            .appendingPathComponent(".\(safeId).\(UUID().uuidString).tmp")
         try data.write(to: tempURL, options: .atomic)
         _ = try FileManager.default.replaceItemAt(targetURL, withItemAt: tempURL)
     }
@@ -48,9 +49,7 @@ public enum SessionFileStore {
         mutate: (SessionState?) -> SessionState?
     ) throws -> SessionState? {
         try SharedPaths.ensureDirectoriesExist(sessionsDir: sessionsDir, lockDir: lockDir)
-        let safeId = conversationId
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "..", with: "_")
+        let safeId = SharedPaths.sanitizedSessionFilenameComponent(conversationId)
         let lockURL = lockDir.appendingPathComponent("\(safeId).lock")
 
         let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o644)

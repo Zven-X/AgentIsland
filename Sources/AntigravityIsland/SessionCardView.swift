@@ -1,17 +1,43 @@
+import AppKit
 import SwiftUI
 import AntigravityIslandCore
 
 struct SessionCardView: View {
     let session: SessionState
     let tick: Int
-    let onOpenAntigravity: () -> Void
+    let onOpenSession: () -> Void
     let onMarkRead: () -> Void
     let onDismiss: () -> Void
 
     @State private var showAllSteps = false
+    @State private var copiedFeedback = false
 
     private var accent: Color {
         IslandTheme.color(for: session.status)
+    }
+
+    private var agentAccent: Color {
+        IslandTheme.color(for: session.agentKind)
+    }
+
+    private var elapsedReferenceDate: Date? {
+        if let started = session.startedAt {
+            return started
+        }
+        if session.status.isActive {
+            return session.activeToolStartedAt ?? session.updatedAt
+        }
+        return nil
+    }
+
+    private var openTargetLabel: String {
+        if session.status.isUrgent {
+            return "立即处理"
+        }
+        if let host = session.hostAppName, !host.isEmpty {
+            return "打开 \(host)"
+        }
+        return "打开 \(session.agentKind.displayName)"
     }
 
     var body: some View {
@@ -26,7 +52,7 @@ struct SessionCardView: View {
                 )
                 .padding(.top, 2)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(session.displaySessionName)
                             .font(.system(size: 12.5, weight: .semibold))
@@ -52,16 +78,32 @@ struct SessionCardView: View {
                         }
                     }
 
-                    HStack(spacing: 5) {
-                        statusBadge
-                        if let ws = session.workspaceName, !ws.isEmpty {
-                            metaPill(icon: "folder.fill", text: ws)
-                        }
-                        if let model = session.modelName, !model.isEmpty {
-                            metaPill(icon: "cpu", text: model)
-                        }
-                        if session.source == .demo {
-                            metaPill(icon: "wand.and.stars", text: "演示")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            AgentBadgeView(agent: session.agentKind, showFullName: true)
+                            statusBadge
+                            if let ws = session.workspaceName, !ws.isEmpty {
+                                metaPill(icon: "folder.fill", text: ws)
+                            }
+                            if let elapsedRef = elapsedReferenceDate {
+                                metaPill(
+                                    icon: "timer",
+                                    text: JSONHelpers.durationString(since: elapsedRef)
+                                )
+                            }
+                            if let usage = session.tokenUsage, usage.totalTokens > 0 {
+                                metaPill(
+                                    icon: "chart.bar.fill",
+                                    text: "\(JSONHelpers.formatTokenCount(usage.totalTokens)) tok"
+                                )
+                                .help("输入 \(JSONHelpers.formatTokenCount(usage.inputTokens)) · 输出 \(JSONHelpers.formatTokenCount(usage.outputTokens))")
+                            }
+                            if let model = session.modelName, !model.isEmpty {
+                                metaPill(icon: "cpu", text: model)
+                            }
+                            if session.source == .demo {
+                                metaPill(icon: "wand.and.stars", text: "演示")
+                            }
                         }
                     }
                 }
@@ -179,11 +221,11 @@ struct SessionCardView: View {
 
             // Footer Actions
             HStack(spacing: 6) {
-                Button(action: onOpenAntigravity) {
+                Button(action: onOpenSession) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.forward.app.fill")
                             .font(.system(size: 10))
-                        Text(session.status.isUrgent ? "立即处理" : "打开 Antigravity")
+                        Text(openTargetLabel)
                             .font(.system(size: 10.5, weight: .semibold))
                     }
                     .foregroundStyle(session.status.isUrgent ? Color.black : Color.white)
@@ -210,6 +252,26 @@ struct SessionCardView: View {
                     .buttonStyle(.plain)
                     .help("在 Finder 中打开工作区")
                 }
+
+                Button {
+                    copySummaryToPasteboard()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: copiedFeedback ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(copiedFeedback ? "已复制" : "复制")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(copiedFeedback ? IslandTheme.emerald : IslandTheme.subtleText)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        copiedFeedback ? IslandTheme.emerald.opacity(0.16) : Color.white.opacity(0.08),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("复制会话摘要与 ID")
 
                 Spacer()
 
@@ -246,10 +308,36 @@ struct SessionCardView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
-                    session.status.isUrgent ? accent.opacity(0.42) : IslandTheme.cardBorder,
-                    lineWidth: session.status.isUrgent ? 1.0 : 0.6
+                    session.status.isUrgent ? accent.opacity(0.42) : agentAccent.opacity(0.18),
+                    lineWidth: session.status.isUrgent ? 1.0 : 0.7
                 )
         )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture {
+            onOpenSession()
+        }
+    }
+
+    private func copySummaryToPasteboard() {
+        var parts = [
+            "[\(session.agentKind.displayName)] \(session.displaySessionName)",
+            "状态: \(session.status.displayTitle)"
+        ]
+        if let ws = session.workspaceName, !ws.isEmpty {
+            parts.append("工作区: \(ws)")
+        }
+        parts.append("摘要: \(session.liveProcessSummary)")
+        parts.append("ID: \(session.id)")
+
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(parts.joined(separator: " | "), forType: .string)
+
+        copiedFeedback = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            copiedFeedback = false
+        }
     }
 
     private var collapsedVisibleSteps: [StepItem] {

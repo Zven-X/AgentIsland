@@ -4,12 +4,35 @@ import AntigravityIslandCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private struct StatusMenuSignature: Equatable {
+        let urgentCount: Int
+        let runningCount: Int
+        let hookStatus: HookInstallStatus
+        let screenPref: ScreenPreference
+        let widthMode: MenuBarWidthMode
+        let displayMode: DisplayMode
+        let expanded: Bool
+        let fixedScreenId: String?
+        let availableScreenNames: [String]
+    }
+
+    private struct RestingStateSignature: Equatable {
+        let displayMode: DisplayMode
+        let hasUrgent: Bool
+        let hasActiveToast: Bool
+        let screenPref: ScreenPreference
+        let fixedScreenId: String?
+        let widthMode: MenuBarWidthMode
+    }
+
     private var settingsStore: SettingsStore!
     private var monitor: SessionMonitor!
     private var stateController: IslandStateController!
     private var windowController: DynamicIslandWindowController!
     private var statusItem: NSStatusItem?
     private var statusRefreshTimer: Timer?
+    private var lastStatusSignature: StatusMenuSignature?
+    private var lastRestingSignature: RestingStateSignature?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -21,19 +44,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusBarItem()
         monitor.start()
-        stateController.refreshRestingState()
+        refreshRestingStateIfNeeded(force: true)
         windowController.show()
 
         statusRefreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.updateStatusItemAppearance()
-                self?.stateController.refreshRestingState()
+                self?.handlePeriodicStatusCheck()
             }
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         statusRefreshTimer?.invalidate()
+        statusRefreshTimer = nil
         monitor?.stop()
         windowController?.cleanup()
     }
@@ -43,14 +66,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusBarItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.statusItem = item
-        updateStatusItemAppearance()
-        item.menu = buildStatusMenu()
+        updateStatusItemAppearance(forceMenuRebuild: true)
     }
 
-    private func updateStatusItemAppearance() {
+    private func handlePeriodicStatusCheck() {
+        updateStatusItemAppearance()
+        refreshRestingStateIfNeeded(force: false)
+    }
+
+    private func currentStatusSignature() -> StatusMenuSignature {
+        let cfg = settingsStore.settings
+        return StatusMenuSignature(
+            urgentCount: monitor.urgentSessions.count,
+            runningCount: monitor.runningSessions.count,
+            hookStatus: monitor.hookStatus,
+            screenPref: cfg.screenPreference,
+            widthMode: cfg.menuBarWidthMode,
+            displayMode: cfg.displayMode,
+            expanded: stateController.isAnyExpanded,
+            fixedScreenId: cfg.fixedScreenId,
+            availableScreenNames: stateController.availableScreens.map(\.displayLabel)
+        )
+    }
+
+    private func currentRestingSignature() -> RestingStateSignature {
+        let cfg = settingsStore.settings
+        return RestingStateSignature(
+            displayMode: cfg.displayMode,
+            hasUrgent: !monitor.urgentSessions.isEmpty,
+            hasActiveToast: monitor.activeToast != nil,
+            screenPref: cfg.screenPreference,
+            fixedScreenId: cfg.fixedScreenId,
+            widthMode: cfg.menuBarWidthMode
+        )
+    }
+
+    private func refreshRestingStateIfNeeded(force: Bool) {
+        let signature = currentRestingSignature()
+        guard force || signature != lastRestingSignature else { return }
+        lastRestingSignature = signature
+        stateController.refreshRestingState()
+    }
+
+    private func updateStatusItemAppearance(forceMenuRebuild: Bool = false) {
         guard let button = statusItem?.button else { return }
-        let urgent = monitor.urgentSessions.count
-        let running = monitor.runningSessions.count
+        let signature = currentStatusSignature()
+        guard forceMenuRebuild || signature != lastStatusSignature else {
+            return
+        }
+        lastStatusSignature = signature
+
+        let urgent = signature.urgentCount
+        let running = signature.runningCount
 
         let symbolName: String
         if urgent > 0 {
@@ -235,27 +302,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuToggleIsland() {
         stateController.toggleExpanded()
+        updateStatusItemAppearance()
     }
 
     @objc private func menuToggleDisplayMode() {
         settingsStore.settings.displayMode = settingsStore.settings.displayMode == .alwaysVisible
             ? .popupOnAlert : .alwaysVisible
-        stateController.refreshRestingState()
+        refreshRestingStateIfNeeded(force: true)
         updateStatusItemAppearance()
     }
 
     @objc private func menuSelectPrimaryScreen() {
         stateController.setScreenPreference(.builtInOrPrimary)
+        lastRestingSignature = currentRestingSignature()
         updateStatusItemAppearance()
     }
 
     @objc private func menuSelectCursorScreen() {
         stateController.setScreenPreference(.activeCursor)
+        lastRestingSignature = currentRestingSignature()
         updateStatusItemAppearance()
     }
 
     @objc private func menuSelectAllScreens() {
         stateController.setScreenPreference(.allScreens)
+        lastRestingSignature = currentRestingSignature()
         updateStatusItemAppearance()
     }
 
@@ -265,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         stateController.selectFixedScreen(screen)
+        lastRestingSignature = currentRestingSignature()
         updateStatusItemAppearance()
     }
 
@@ -274,12 +346,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         settingsStore.settings.menuBarWidthMode = mode
+        lastRestingSignature = currentRestingSignature()
         stateController.onLayoutChange?()
         updateStatusItemAppearance()
     }
 
     @objc private func menuOpenSettings() {
         stateController.openSettings()
+        updateStatusItemAppearance()
     }
 
     @objc private func menuInstallHook() {
@@ -298,7 +372,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuActivateAntigravity() {
-        AntigravityActivator.activateAntigravity()
+        if let primary = monitor.primarySession {
+            AntigravityActivator.activateSession(primary)
+        } else {
+            AntigravityActivator.activateAntigravity()
+        }
     }
 
     @objc private func menuQuit() {

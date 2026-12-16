@@ -64,21 +64,37 @@ final class IslandStateController {
     var activeExpandedScreenId: String? = nil
     var isSettingsOpen: Bool = false
     var isPinnedOpen: Bool = false
+    var isClickExpanded: Bool = false
     var hoveredScreenId: String? = nil
     var selectedFilter: SessionFilter = .all
+    var selectedAgentFilter: AgentKind? = nil
 
     /// All currently connected displays, kept fresh on screen topology changes.
     var availableScreens: [ScreenMetrics] = []
     /// Metrics for every screen currently hosting an island panel.
     var metricsByScreenId: [String: ScreenMetrics] = [:]
+    /// Last rendered interactive island rect in each hosting view's coordinate space.
+    var interactiveRectByScreenId: [String: CGRect] = [:]
 
     let monitor: SessionMonitor
     let settingsStore: SettingsStore
 
+    private final class KeyMonitorHandle {
+        var monitor: Any?
+        init(_ monitor: Any?) { self.monitor = monitor }
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+    }
+
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
+    private var keyDownMonitor: KeyMonitorHandle?
 
     var onLayoutChange: (() -> Void)?
+    var onRequestKeyFocus: ((String) -> Void)?
 
     init(monitor: SessionMonitor, settingsStore: SettingsStore) {
         self.monitor = monitor
@@ -90,23 +106,61 @@ final class IslandStateController {
         monitor.onSessionsChanged = { [weak self] in
             self?.onLayoutChange?()
         }
+
+        setupKeyMonitor()
+    }
+
+    func cleanup() {
+        hoverExpandTask?.cancel()
+        hoverCollapseTask?.cancel()
+        keyDownMonitor = nil
+    }
+
+    private func setupKeyMonitor() {
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            let handled = MainActor.assumeIsolated {
+                guard let self, self.isAnyExpanded else { return false }
+                self.collapseNow()
+                return true
+            }
+            return handled ? nil : event
+        }
+        keyDownMonitor = KeyMonitorHandle(monitor)
     }
 
     var isAnyExpanded: Bool {
         activeExpandedScreenId != nil
     }
 
+    var presentAgents: [AgentKind] {
+        let present = Set(monitor.sessions.map(\.agentKind))
+        return AgentKind.allCases.filter { present.contains($0) }
+    }
+
+    var effectiveAgentFilter: AgentKind? {
+        guard let selected = selectedAgentFilter, presentAgents.contains(selected) else {
+            return nil
+        }
+        return selected
+    }
+
     var filteredSessions: [SessionState] {
+        let base: [SessionState]
         switch selectedFilter {
         case .all:
-            return monitor.sessions
+            base = monitor.sessions
         case .urgent:
-            return monitor.sessions.filter { $0.status.isUrgent }
+            base = monitor.sessions.filter { $0.status.isUrgent }
         case .running:
-            return monitor.sessions.filter { $0.status == .running }
+            base = monitor.sessions.filter { $0.status == .running }
         case .completed:
-            return monitor.sessions.filter { $0.status == .completed || $0.status == .idle }
+            base = monitor.sessions.filter { $0.status == .completed || $0.status == .idle }
         }
+        if let agent = effectiveAgentFilter {
+            return base.filter { $0.agentKind == agent }
+        }
+        return base
     }
 
     var restingPresentation: IslandPresentation {
@@ -180,16 +234,17 @@ final class IslandStateController {
             )
         case .expanded:
             let count = filteredSessions.count
-            let contentHeight: CGFloat = count == 0 ? 250 : min(468, CGFloat(count) * 144 + 126)
+            let agentStripExtra: CGFloat = presentAgents.count > 1 ? 30 : 0
+            let baseHeight: CGFloat = count == 0 ? 250 : min(468, CGFloat(count) * 144 + 126)
             return MenuBarLayoutCalculator.clampedOverlaySize(
                 desiredWidth: 444,
-                desiredContentHeight: contentHeight,
+                desiredContentHeight: min(498, baseHeight + agentStripExtra),
                 metrics: m
             )
         case .settings:
             return MenuBarLayoutCalculator.clampedOverlaySize(
                 desiredWidth: 444,
-                desiredContentHeight: 540,
+                desiredContentHeight: 560,
                 metrics: m
             )
         }
@@ -213,6 +268,18 @@ final class IslandStateController {
             return hovered.screenId
         }
         return metricsByScreenId.keys.sorted().first ?? availableScreens.first?.screenId
+    }
+
+    func updateInteractiveRect(_ rect: CGRect?, for screenId: String) {
+        if let rect, !rect.isEmpty {
+            interactiveRectByScreenId[screenId] = rect
+        } else {
+            interactiveRectByScreenId.removeValue(forKey: screenId)
+        }
+    }
+
+    func interactiveRect(for screenId: String) -> CGRect? {
+        interactiveRectByScreenId[screenId]
     }
 
     // MARK: - Actions
@@ -247,12 +314,16 @@ final class IslandStateController {
         if activeExpandedScreenId == targetId {
             isPinnedOpen = false
             isSettingsOpen = false
+            isClickExpanded = false
             activeExpandedScreenId = nil
+            onLayoutChange?()
         } else {
             isSettingsOpen = false
+            isClickExpanded = true
             activeExpandedScreenId = targetId
+            onLayoutChange?()
+            onRequestKeyFocus?(targetId)
         }
-        onLayoutChange?()
     }
 
     func openExpanded(on screenId: String? = nil, pin: Bool = false) {
@@ -261,8 +332,10 @@ final class IslandStateController {
         guard let targetId = screenId ?? preferredInteractionScreenId() else { return }
         if pin { isPinnedOpen = true }
         isSettingsOpen = false
+        isClickExpanded = true
         activeExpandedScreenId = targetId
         onLayoutChange?()
+        onRequestKeyFocus?(targetId)
     }
 
     func openSettings(on screenId: String? = nil) {
@@ -270,9 +343,11 @@ final class IslandStateController {
         hoverCollapseTask?.cancel()
         guard let targetId = screenId ?? preferredInteractionScreenId() else { return }
         isPinnedOpen = true
+        isClickExpanded = true
         activeExpandedScreenId = targetId
         isSettingsOpen = true
         onLayoutChange?()
+        onRequestKeyFocus?(targetId)
     }
 
     func closeSettings() {
@@ -285,6 +360,7 @@ final class IslandStateController {
         hoverCollapseTask?.cancel()
         isPinnedOpen = false
         isSettingsOpen = false
+        isClickExpanded = false
         hoveredScreenId = nil
         activeExpandedScreenId = nil
         onLayoutChange?()
@@ -294,17 +370,20 @@ final class IslandStateController {
         hoveredScreenId = screenId
         hoverCollapseTask?.cancel()
 
+        guard settingsStore.settings.hoverToExpand else { return }
         let state = presentation(for: screenId)
         guard state == .compact else { return }
 
         hoverExpandTask?.cancel()
         hoverExpandTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: .milliseconds(260))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.hoveredScreenId == screenId else { return }
+                guard self.settingsStore.settings.hoverToExpand else { return }
                 if self.presentation(for: screenId) == .compact {
                     self.isSettingsOpen = false
+                    self.isClickExpanded = false
                     self.activeExpandedScreenId = screenId
                     self.onLayoutChange?()
                 }
@@ -326,6 +405,7 @@ final class IslandStateController {
             await MainActor.run {
                 guard let self, self.hoveredScreenId == nil, !self.isPinnedOpen, !self.isSettingsOpen else { return }
                 if self.activeExpandedScreenId == screenId {
+                    self.isClickExpanded = false
                     self.activeExpandedScreenId = nil
                     self.onLayoutChange?()
                 }

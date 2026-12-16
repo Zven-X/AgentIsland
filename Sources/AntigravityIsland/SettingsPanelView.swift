@@ -169,6 +169,28 @@ struct SettingsPanelView: View {
                             .pickerStyle(.segmented)
                             .labelsHidden()
                         }
+
+                        Divider().overlay(Color.white.opacity(0.08))
+
+                        toggleRow("悬停自动展开（260ms 停留防误触）", isOn: settingsBinding.hoverToExpand)
+                        toggleRow("紧凑视图显示耗时", isOn: settingsBinding.showElapsedInCompact)
+                    }
+
+                    // Section 2: Multi-Agent Monitoring
+                    settingsCard(title: "多 Agent 监听范围") {
+                        ForEach(AgentKind.allCases, id: \.self) { agent in
+                            HStack(spacing: 8) {
+                                AgentBadgeView(agent: agent, showFullName: true)
+                                Spacer()
+                                Toggle("", isOn: agentBinding(for: agent))
+                                    .toggleStyle(.switch)
+                                    .controlSize(.mini)
+                                    .labelsHidden()
+                            }
+                        }
+                        Text("关闭未使用的工具后，将停止展示其会话卡片与提醒（演示模式不受影响）。")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(IslandTheme.mutedText)
                     }
 
                     // Section 2: Notification Events
@@ -333,13 +355,62 @@ struct SettingsPanelView: View {
                                 .lineLimit(2)
                         }
                     }
+
+                    // Section 5: Provider Diagnostics
+                    settingsCard(title: "Provider Diagnostics") {
+                        if controller.monitor.providerDiagnostics.isEmpty {
+                            Text("正在等待首次后台扫描统计…")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(IslandTheme.mutedText)
+                        } else {
+                            ForEach(controller.monitor.providerDiagnostics) { diag in
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(
+                                            diag.rootDirectoriesFound > 0
+                                                ? IslandTheme.color(for: diag.agent)
+                                                : IslandTheme.mutedText
+                                        )
+                                        .frame(width: 6, height: 6)
+
+                                    Text("\(diag.agent.shortBadge) · \(diag.agent.displayName)")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.88))
+                                        .lineLimit(1)
+
+                                    Spacer(minLength: 4)
+
+                                    Text("\(diag.rootDirectoriesFound)目录 · \(diag.filesScanned)文件 · \(diag.activeOrRecentSessions)会话 · \(String(format: "%.1f", diag.lastScanDurationMs))ms")
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(IslandTheme.subtleText)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                    }
                 }
                 .padding(.bottom, 6)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, (metrics.hasNotch && compactLayout.isFlushTop) ? 16 : 14)
         .padding(.bottom, 12)
         .padding(.top, metrics.hasNotch ? metrics.effectiveMenuBarHeight + 6 : 12)
+    }
+
+    private func agentBinding(for agent: AgentKind) -> Binding<Bool> {
+        Binding(
+            get: { controller.settingsStore.settings.enabledAgents.contains(agent) },
+            set: { enabled in
+                var next = controller.settingsStore.settings.enabledAgents
+                if enabled {
+                    next.insert(agent)
+                } else {
+                    next.remove(agent)
+                }
+                controller.settingsStore.settings.enabledAgents = next
+                controller.onLayoutChange?()
+            }
+        )
     }
 
     private func isFixedScreenSelected(_ screen: ScreenMetrics) -> Bool {

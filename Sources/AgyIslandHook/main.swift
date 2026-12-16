@@ -1,9 +1,9 @@
 import Foundation
 import AntigravityIslandCore
 
-/// Ultra-fast native CLI hook reporter invoked by Antigravity Lifecycle Hooks.
+/// Ultra-fast native CLI hook reporter invoked by Antigravity / Claude / Gemini / Codex hooks.
 /// Reads hook JSON from stdin, atomically updates the session snapshot, pings the Dynamic Island app,
-/// and immediately emits `{}` on stdout so it never blocks or alters Antigravity tool permissions.
+/// and immediately emits `{}` on stdout so it never blocks or alters tool permissions.
 @main
 struct AgyIslandHookCLI {
     static func main() {
@@ -23,12 +23,12 @@ struct AgyIslandHookCLI {
         let inputData = FileHandle.standardInput.readDataToEndOfFile()
         if !inputData.isEmpty,
            let raw = try? JSONSerialization.jsonObject(with: inputData) as? [String: Any],
-           let conversationId = JSONHelpers.unwrapString(raw["conversationId"]),
-           !conversationId.isEmpty {
-            let eventName = JSONHelpers.unwrapString(raw["hookEventName"]) ?? ""
+           let identity = HookPayloadParser.resolveIdentity(from: raw) {
+            let canonicalId = identity.canonicalId
+            let eventName = identity.eventName
 
             var updatedSession = try? SessionFileStore.updateSessionAtomically(
-                conversationId: conversationId,
+                conversationId: canonicalId,
                 sessionsDir: sessionsDir,
                 lockDir: lockDir
             ) { existing in
@@ -36,19 +36,20 @@ struct AgyIslandHookCLI {
             }
 
             // Enrich with the real Antigravity sidebar title (annotations.title / state.summary) when available.
-            // Only queries on first sight (sessionName == nil) or on Stop (picks up auto-generated summaries / renames).
+            // Strictly gated on Antigravity sessions so Claude/Codex/Gemini hooks never block on LS HTTP.
             if let current = updatedSession,
+               current.agentKind == .antigravity,
                (current.sessionName == nil || eventName == "Stop"),
                let lsAddress = env["ANTIGRAVITY_LS_ADDRESS"], !lsAddress.isEmpty,
                let csrfToken = env["ANTIGRAVITY_CSRF_TOKEN"], !csrfToken.isEmpty,
                let resolvedTitle = fetchConversationTitle(
-                   conversationId: conversationId,
+                   conversationId: canonicalId,
                    lsAddress: lsAddress,
                    csrfToken: csrfToken
                ),
                resolvedTitle != current.sessionName {
                 updatedSession = try? SessionFileStore.updateSessionAtomically(
-                    conversationId: conversationId,
+                    conversationId: canonicalId,
                     sessionsDir: sessionsDir,
                     lockDir: lockDir
                 ) { existing in
@@ -59,17 +60,17 @@ struct AgyIslandHookCLI {
             }
 
             if env["AGY_ISLAND_SESSIONS_DIR"] == nil {
-                SessionFileStore.sendWakeupPing(conversationId: conversationId)
+                SessionFileStore.sendWakeupPing(conversationId: canonicalId)
                 DistributedNotificationCenter.default().postNotificationName(
                     SharedPaths.distributedNotificationName,
-                    object: conversationId,
+                    object: canonicalId,
                     userInfo: nil,
                     deliverImmediately: true
                 )
             }
         }
 
-        // Always emit valid empty JSON object so Antigravity never treats this monitor hook as a block or error.
+        // Always emit valid empty JSON object so hooks never treat this monitor as a block or error.
         FileHandle.standardOutput.write(Data("{}\n".utf8))
     }
 

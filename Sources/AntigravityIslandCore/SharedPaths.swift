@@ -55,6 +55,40 @@ public enum SharedPaths {
         ]
     }
 
+    /// Claude Code project transcript root (`~/.claude/projects`).
+    public static var claudeProjectsDirectory: URL {
+        homeDirectory
+            .appendingPathComponent(".claude", isDirectory: true)
+            .appendingPathComponent("projects", isDirectory: true)
+    }
+
+    /// OpenAI Codex CLI active sessions root (`~/.codex/sessions`).
+    public static var codexSessionsDirectory: URL {
+        homeDirectory
+            .appendingPathComponent(".codex", isDirectory: true)
+            .appendingPathComponent("sessions", isDirectory: true)
+    }
+
+    /// OpenAI Codex CLI archived sessions root (`~/.codex/archived_sessions`).
+    public static var codexArchivedSessionsDirectory: URL {
+        homeDirectory
+            .appendingPathComponent(".codex", isDirectory: true)
+            .appendingPathComponent("archived_sessions", isDirectory: true)
+    }
+
+    /// Gemini CLI temporary session chat root (`~/.gemini/tmp`).
+    public static var geminiTmpDirectory: URL {
+        homeDirectory
+            .appendingPathComponent(".gemini", isDirectory: true)
+            .appendingPathComponent("tmp", isDirectory: true)
+    }
+
+    public static func sanitizedSessionFilenameComponent(_ conversationId: String) -> String {
+        conversationId
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+    }
+
     public static func ensureDirectoriesExist(
         sessionsDir: URL = SharedPaths.sessionsDirectory,
         lockDir: URL = SharedPaths.lockDirectory
@@ -68,9 +102,7 @@ public enum SharedPaths {
         for conversationId: String,
         in sessionsDir: URL = SharedPaths.sessionsDirectory
     ) -> URL {
-        let safeId = conversationId
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "..", with: "_")
+        let safeId = sanitizedSessionFilenameComponent(conversationId)
         return sessionsDir.appendingPathComponent("\(safeId).json")
     }
 }
