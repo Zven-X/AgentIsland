@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="AntigravityIsland"
 BUNDLE_ID="com.antigravity.island"
+APP_VERSION="${APP_VERSION:-1.0.0}"
+APP_BUILD="${APP_BUILD:-1}"
+UNIVERSAL="${UNIVERSAL:-0}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
@@ -11,11 +14,18 @@ MACOS_DIR="$CONTENTS_DIR/MacOS"
 HELPERS_DIR="$CONTENTS_DIR/Helpers"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "==> Building release binaries..."
-cd "$ROOT_DIR"
-swift build -c release --disable-sandbox
+BUILD_FLAGS=(-c release --disable-sandbox)
+if [[ "$UNIVERSAL" == "1" ]]; then
+  BUILD_FLAGS+=(--arch arm64 --arch x86_64)
+  echo "==> Building universal (arm64 + x86_64) release binaries (v$APP_VERSION, build $APP_BUILD)..."
+else
+  echo "==> Building release binaries (v$APP_VERSION, build $APP_BUILD)..."
+fi
 
-BIN_DIR="$(swift build -c release --disable-sandbox --show-bin-path)"
+cd "$ROOT_DIR"
+swift build "${BUILD_FLAGS[@]}"
+
+BIN_DIR="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)"
 MAIN_BIN="$BIN_DIR/$APP_NAME"
 HOOK_BIN="$BIN_DIR/agy-island-hook"
 
@@ -58,9 +68,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>$APP_VERSION</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>$APP_BUILD</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>

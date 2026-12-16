@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test & Build macOS App
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain info
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build macOS .app bundle
+        run: |
+          chmod +x scripts/build_app.sh
+          ./scripts/build_app.sh
+
+      - name: Verify bundle signature
+        run: |
+          codesign --verify --deep --strict --verbose=2 build/AntigravityIsland.app
+
+      - name: Package .app archive
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent build/AntigravityIsland.app dist/AgentIsland-macos.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentIsland-macos-${{ github.sha }}
+          path: dist/AgentIsland-macos.zip
+          retention-days: 14

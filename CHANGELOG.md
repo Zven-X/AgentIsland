@@ -2,11 +2,14 @@
 
 本文档记录 **AgentIsland** 的主要版本变更与演进历史，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased] - 2026-12-16
+## [Unreleased]
 
-> 本次迭代基于同类开源项目（`boring.notch`、`DynamicNotchKit`、`NotchDrop`、`Alcove`、`NotchNook`、`Atoll`、`claude-island`、`AgentNotch`、`CodexBar`、`CodeIsland`）的全面对标分析实施，详细调研与追溯见 [docs/BENCHMARK_ANALYSIS.md](docs/BENCHMARK_ANALYSIS.md)。
+## [1.0.0] - 2026-12-16
+
+> 首个正式公开 Release 版本。基于同类开源项目（`boring.notch`、`DynamicNotchKit`、`NotchDrop`、`Alcove`、`NotchNook`、`Atoll`、`claude-island`、`AgentNotch`、`CodexBar`、`CodeIsland`）的全面对标分析完成多 Agent 适配、异步扫描架构、刘海双形态与点击穿透重构，并配置 GitHub Actions CI 与 Universal Binary 自动发布。详细调研与追溯见 [docs/BENCHMARK_ANALYSIS.md](docs/BENCHMARK_ANALYSIS.md)。
 
 ### Added
+- **GitHub Actions CI & Release 自动化**：新增 `.github/workflows/ci.yml`（PR/Push 自动运行 `swift test` 与 macOS `.app` 打包校验）与 `.github/workflows/release.yml`（推送 `v*` 标签自动构建 Apple Silicon + Intel Universal `.app` 归档、SHA256 校验并发布 GitHub Release）。
 - **多 Agent 零配置并发监控**：
   - 新增统一适配器抽象与注册表 `AgentAdapterRegistry`（`AgentAdapter.swift`），在保留 Antigravity 双引擎的同时，开箱新增三款主流 Coding Agent 适配器：
     - **Claude Code**（`ClaudeCodeAdapter.swift`）：自动扫描 `~/.claude/projects/<project>/*.jsonl`，过滤 `agent-*.jsonl` 与 `isSidechain` 子会话，解析思考摘要、工具执行、`AskUserQuestion`/`ExitPlanMode` 待处理事件、`TodoWrite` 步骤与 Token 用量。
@@ -42,7 +45,7 @@
 
 ---
 
-## [1.0.0] - 2026-12-14
+## [0.1.0-alpha] - 2026-12-14
 
 ### Added
 - 初始化 **AgentIsland** macOS 灵动岛应用（原生 SwiftUI + AppKit `NSPanel`），支持 Antigravity 生命周期 Hook（`agy-island-hook`）与 `transcript.jsonl` 双引擎监控。

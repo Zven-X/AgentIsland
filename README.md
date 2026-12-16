@@ -1,5 +1,8 @@
 # AgentIsland (macOS)
 
+[![CI](https://github.com/Zven-X/AgentIsland/actions/workflows/ci.yml/badge.svg)](https://github.com/Zven-X/AgentIsland/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Zven-X/AgentIsland)](https://github.com/Zven-X/AgentIsland/releases)
+
 原生 **SwiftUI + AppKit (`NSPanel`)** 开发的 macOS 灵动岛程序，用于实时监控多款 AI Coding Agent（现已开箱支持 **Antigravity**、**Claude Code**、**Codex CLI** 与 **Gemini CLI**）的活跃会话进展，并在有待处理事项、任务完成、阶段推进或执行异常时第一时间通知你。
 
 > 相关文档：[对标调研与架构追溯](docs/BENCHMARK_ANALYSIS.md) · [产品定位与演进边界](docs/PRODUCT_POSITIONING.md) · [变更日志](CHANGELOG.md)
@@ -26,7 +29,17 @@
   - **后台 `SessionScannerActor` + `SessionReconciler`**：磁盘枚举、缓存比对与 JSONL 解析全部移出主线程，配合单飞并发守卫与有界（512 条）告警指纹缓存，杜绝空闲期 1 秒菜单/窗口重建抖动。
   - **多宿主一键跳转 (`AntigravityActivator.activateSession`)**：点击不同 Agent 会话卡片可智能切回对应宿主 IDE 或终端（Antigravity、Cursor、VS Code、Ghostty、iTerm2、Warp、Terminal 等），支持一键复制会话 ID/摘要及 **多 Agent 并发演示模式**。
 
-## 构建与运行
+## 下载与安装（macOS 14+）
+
+直接从 [GitHub Releases](https://github.com/Zven-X/AgentIsland/releases) 下载最新 `AgentIsland-*-macos-universal.zip`（支持 Apple Silicon 与 Intel）：
+
+```bash
+# 解压并将 AntigravityIsland.app 移入 /Applications 后，如遇未公证拦截提示可执行：
+xattr -dr com.apple.quarantine /Applications/AntigravityIsland.app
+open /Applications/AntigravityIsland.app
+```
+
+## 从源码构建与运行
 
 ```bash
 # 运行单元测试（包含核心与多 Agent 适配器测试）
