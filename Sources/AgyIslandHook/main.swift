@@ -4,7 +4,6 @@ import AntigravityIslandCore
 /// Ultra-fast native CLI hook reporter invoked by Antigravity / Claude / Gemini / Codex hooks.
 /// Reads hook JSON from stdin, atomically updates the session snapshot, pings the Dynamic Island app,
 /// and immediately emits `{}` on stdout so it never blocks or alters tool permissions.
-@main
 struct AgyIslandHookCLI {
     static func main() {
         // Optional override for tests: AGY_ISLAND_SESSIONS_DIR
@@ -117,3 +116,5 @@ struct AgyIslandHookCLI {
         return JSONHelpers.extractConversationTitle(from: data)
     }
 }
+
+AgyIslandHookCLI.main()
